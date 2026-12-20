@@ -213,6 +213,9 @@ let verify_single_yaml_document yaml_block =
             [%message "YAML frontmatter must contain at most one document" (docs : int)]
         else Ok ()
       | Ok (Yaml.Stream.Event.Document_start _, _) -> consume (docs + 1)
+      | Ok (Yaml.Stream.Event.Alias { anchor }, _) ->
+        Or_error.error_s
+          [%message "YAML aliases are not supported in frontmatter" (anchor : string)]
       | Ok (Yaml.Stream.Event.Nothing, _) -> Ok ()
       | Ok (_, _) -> consume docs
     in
@@ -227,10 +230,13 @@ let parse_yaml_mapping yaml_block =
     Or_error.error_s [%message "failed to parse YAML frontmatter" (msg : string)]
   | Ok (`O pairs) ->
     List.fold_result pairs ~init:String.Map.empty ~f:(fun acc (key, value) ->
-      match Map.add acc ~key ~data:value with
-      | `Ok map -> Ok map
-      | `Duplicate ->
-        Or_error.error_s [%message "duplicate key in YAML frontmatter" (key : string)])
+      if String.equal key "<<"
+      then Or_error.error_string "YAML merge key ('<<') is not supported in frontmatter"
+      else (
+        match Map.add acc ~key ~data:value with
+        | `Ok map -> Ok map
+        | `Duplicate ->
+          Or_error.error_s [%message "duplicate key in YAML frontmatter" (key : string)]))
   | Ok `Null -> Ok String.Map.empty
   | Ok _ -> Or_error.error_string "YAML frontmatter must be a key-value mapping"
 ;;

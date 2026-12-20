@@ -4,15 +4,19 @@ open! Core
 
     Safety and swap semantics:
     - Validates [output_dir] before any filesystem mutation: rejects empty paths,
-      filesystem roots, [.] / [..] targets, symlinks, ancestors of the working directory,
-      overlaps with [protected_paths], and existing non-empty directories lacking a
+      leading/trailing whitespace, filesystem roots, [.] / [..] targets, symlink
+      components (relative or absolute), ancestors of the working directory, overlaps
+      with [protected_paths] (checked by both canonical filesystem identity [(st_dev,
+      st_ino)] and case-folded path), and existing non-empty directories lacking a
       [.bitz-output] ownership marker (unless [~force:true]).
-    - Serializes concurrent publishers targeting the same canonical output directory via
-      an advisory lockfile.
+    - Serializes concurrent publishers targeting the same canonical destination using a
+      parent-directory advisory lockfile (independent of [TMPDIR] and destination casing).
     - Builds into an exclusively created sibling staging directory using exclusive file
       creation ([O_EXCL]), then swaps into place via backup-and-rename with automatic
-      rollback on rename failure (portable POSIX swap; there is a brief non-atomic window
-      between moving the old directory to backup and renaming staging into place). *)
+      rollback on rename failure (portable POSIX swap; brief non-atomic window between
+      moving the prior output to backup and renaming staging into place).
+    - Returns any non-fatal post-publish backup cleanup warnings in [Ok warnings] so a
+      live site replacement is never misreported as a publish failure. *)
 
 val marker_filename : string
 
@@ -21,4 +25,4 @@ val publish
   -> protected_paths:string list
   -> force:bool
   -> Bitz.Artifact.t list
-  -> unit Or_error.t
+  -> string list Or_error.t

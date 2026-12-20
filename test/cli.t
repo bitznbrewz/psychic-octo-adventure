@@ -71,14 +71,38 @@ Passing -force intentionally replaces an unowned directory:
   $ test -f unowned/.bitz-output && echo "now-owned"
   now-owned
 
-Symlink output target and symlink ancestor are rejected:
+Symlink output target and symlink ancestor (relative and absolute) are rejected:
 
-  $ mkdir -p real_dir
+  $ mkdir -p real_dir/child
   $ ln -s real_dir sym_dir
   $ bitz build -output sym_dir >/dev/null 2>&1; echo "exit=$?"
   exit=1
   $ bitz build -output sym_dir/out >/dev/null 2>&1; echo "exit=$?"
   exit=1
+  $ bitz build -output "$PWD/sym_dir/child/out" >/dev/null 2>&1; echo "exit=$?"
+  exit=1
+
+Case-insensitive protected input collisions and whitespace-padded paths are rejected:
+
+  $ bitz build -output CONTENT -force >/dev/null 2>&1; echo "exit=$?"
+  exit=1
+  $ test -f content/blog/the_struggle.md && echo "content-still-intact"
+  content-still-intact
+
+  $ mkdir -p target && echo "safe" > target/sentinel.txt
+  $ bitz build -output "target " -force >/dev/null 2>&1; echo "exit=$?"
+  exit=1
+  $ cat target/sentinel.txt
+  safe
+
+Symlink input roots with trailing slash or /. are rejected:
+
+  $ ln -s public sym_public
+  $ bitz check -public sym_public/ >/dev/null 2>&1; echo "exit=$?"
+  exit=1
+  $ bitz check -public sym_public/. >/dev/null 2>&1; echo "exit=$?"
+  exit=1
+  $ rm sym_public
 
 3. Missing input directories fail instead of succeeding with empty output:
 
@@ -105,3 +129,15 @@ Symlink output target and symlink ancestor are rejected:
   $ bitz check >/dev/null 2>&1; echo "exit=$?"
   exit=1
   $ rm public/blog
+
+6. Backup cleanup failure warns without failing a successful publish:
+
+  $ mkdir -p ro_out/locked && echo "old" > ro_out/locked/file.txt && echo "bitz-static-site-output" > ro_out/.bitz-output
+  $ chmod 555 ro_out/locked
+  $ bitz build -output ro_out 2>ro_err.txt
+  Built site into ro_out (1 posts, 1 articles, 6 generated, 5 assets)
+  $ grep -q "^Warning: published site successfully, but failed to clean up backup directory" ro_err.txt && echo "warned-cleanly"
+  warned-cleanly
+  $ test -f ro_out/index.html && echo "new-site-live"
+  new-site-live
+  $ chmod -R u+w .bitz-backup-ro_out.* && rm -rf .bitz-backup-ro_out.* ro_err.txt

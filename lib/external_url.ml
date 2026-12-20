@@ -8,6 +8,77 @@ let has_forbidden_chars s =
     code <= 0x20 || code = 0x7F)
 ;;
 
+let is_valid_ipv4_octet s =
+  let len = String.length s in
+  len >= 1
+  && len <= 3
+  && String.for_all s ~f:Char.is_digit
+  && (len = 1 || not (Char.equal s.[0] '0'))
+  &&
+  match Int.of_string_opt s with
+  | Some n -> n >= 0 && n <= 255
+  | None -> false
+;;
+
+let is_valid_ipv4 s =
+  match String.split s ~on:'.' with
+  | [ a; b; c; d ] ->
+    is_valid_ipv4_octet a
+    && is_valid_ipv4_octet b
+    && is_valid_ipv4_octet c
+    && is_valid_ipv4_octet d
+  | _ -> false
+;;
+
+let is_valid_ipv6_group s =
+  let len = String.length s in
+  len >= 1 && len <= 4 && String.for_all s ~f:Char.is_hex_digit
+;;
+
+let count_ipv6_side ~allow_trailing_ipv4 side =
+  if String.is_empty side
+  then Some 0
+  else (
+    let parts = String.split side ~on:':' in
+    match List.rev parts with
+    | [] -> None
+    | last :: rev_init when allow_trailing_ipv4 && String.mem last '.' ->
+      if is_valid_ipv4 last && List.for_all rev_init ~f:is_valid_ipv6_group
+      then Some (List.length rev_init + 2)
+      else None
+    | _ ->
+      if List.for_all parts ~f:is_valid_ipv6_group then Some (List.length parts) else None)
+;;
+
+let is_valid_ipv6 host =
+  let len = String.length host in
+  if len < 4 || (not (Char.equal host.[0] '[')) || not (Char.equal host.[len - 1] ']')
+  then false
+  else (
+    let inner = String.sub host ~pos:1 ~len:(len - 2) in
+    match String.substr_index inner ~pattern:"::" with
+    | None ->
+      (match count_ipv6_side ~allow_trailing_ipv4:true inner with
+       | Some 8 -> true
+       | _ -> false)
+    | Some idx ->
+      let left = String.prefix inner idx in
+      let right = String.drop_prefix inner (idx + 2) in
+      (* Reject multiple "::" occurrences (e.g. "[:::]" or "[1::2::3]") and stray colons *)
+      if
+        String.is_substring right ~substring:"::"
+        || String.is_prefix right ~prefix:":"
+        || String.is_suffix left ~suffix:":"
+      then false
+      else (
+        match
+          ( count_ipv6_side ~allow_trailing_ipv4:false left
+          , count_ipv6_side ~allow_trailing_ipv4:true right )
+        with
+        | Some l, Some r -> l + r < 8
+        | _ -> false))
+;;
+
 let is_valid_hostname_label label =
   (not (String.is_empty label))
   && String.length label <= 63
@@ -16,23 +87,20 @@ let is_valid_hostname_label label =
   && String.for_all label ~f:(fun c -> Char.is_alphanum c || Char.equal c '-')
 ;;
 
-let is_valid_ipv6 host =
-  String.length host >= 2
-  && Char.equal host.[0] '['
-  && Char.equal host.[String.length host - 1] ']'
-  &&
-  let inner = String.sub host ~pos:1 ~len:(String.length host - 2) in
-  (not (String.is_empty inner))
-  && String.for_all inner ~f:(fun c ->
-    Char.is_hex_digit c || Char.equal c ':' || Char.equal c '.')
-;;
-
 let is_valid_host host =
   if String.is_empty host
   then false
   else if Char.equal host.[0] '['
   then is_valid_ipv6 host
-  else host |> String.split ~on:'.' |> List.for_all ~f:is_valid_hostname_label
+  else (
+    let labels = String.split host ~on:'.' in
+    let last_label = List.last_exn labels in
+    let looks_numeric =
+      (not (String.is_empty last_label)) && String.for_all last_label ~f:Char.is_digit
+    in
+    if looks_numeric
+    then is_valid_ipv4 host
+    else List.for_all labels ~f:is_valid_hostname_label)
 ;;
 
 let validate_port_string port_str =

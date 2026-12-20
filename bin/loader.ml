@@ -11,7 +11,9 @@ let lstat_kind path =
 
 let ensure_regular_file ~label path =
   let open Or_error.Let_syntax in
-  match%bind lstat_kind path with
+  let%bind () = Path_safety.reject_symlink_components ~label path in
+  let cleaned = Path_safety.strip_trailing_slashes path in
+  match%bind lstat_kind cleaned with
   | S_REG -> Ok ()
   | S_LNK ->
     Or_error.error_s
@@ -27,7 +29,9 @@ let ensure_regular_file ~label path =
 
 let ensure_real_directory ~label path =
   let open Or_error.Let_syntax in
-  match%bind lstat_kind path with
+  let%bind () = Path_safety.reject_symlink_components ~label path in
+  let cleaned = Path_safety.strip_trailing_slashes path in
+  match%bind lstat_kind cleaned with
   | S_DIR -> Ok ()
   | S_LNK ->
     Or_error.error_s
@@ -44,8 +48,9 @@ let ensure_real_directory ~label path =
 let read_config ~path =
   let open Or_error.Let_syntax in
   let%bind () = ensure_regular_file ~label:"config" path in
+  let cleaned = Path_safety.strip_trailing_slashes path in
   let%bind contents =
-    Or_error.try_with (fun () -> In_channel.read_all path)
+    Or_error.try_with (fun () -> In_channel.read_all cleaned)
     |> Or_error.tag_s ~tag:[%message "failed to read config file" (path : string)]
   in
   Bitz.Config.of_sexp_string contents
@@ -54,7 +59,9 @@ let read_config ~path =
 let list_dir_sorted ~label dir =
   let open Or_error.Let_syntax in
   let%bind () = ensure_real_directory ~label dir in
-  Or_error.try_with (fun () -> Sys_unix.ls_dir dir |> List.sort ~compare:String.compare)
+  let cleaned = Path_safety.strip_trailing_slashes dir in
+  Or_error.try_with (fun () ->
+    Sys_unix.ls_dir cleaned |> List.sort ~compare:String.compare)
   |> Or_error.tag_s
        ~tag:[%message "failed to list directory" (label : string) (dir : string)]
 ;;
@@ -62,7 +69,7 @@ let list_dir_sorted ~label dir =
 let read_sources ~content_dir =
   let open Or_error.Let_syntax in
   let%bind () = ensure_real_directory ~label:"content directory" content_dir in
-  let dir = Filename.concat content_dir "blog" in
+  let dir = Filename.concat (Path_safety.strip_trailing_slashes content_dir) "blog" in
   let%bind entries = list_dir_sorted ~label:"blog content directory" dir in
   entries
   |> List.filter ~f:(fun name -> String.is_suffix name ~suffix:".md")
@@ -82,8 +89,15 @@ let read_sources ~content_dir =
 
 let read_assets ~public_dir =
   let open Or_error.Let_syntax in
+  let cleaned_root = Path_safety.strip_trailing_slashes public_dir in
+  let%bind () = ensure_real_directory ~label:"public directory" public_dir in
   let rec walk ~prefix_segments ~current_dir =
-    let%bind entries = list_dir_sorted ~label:"public directory" current_dir in
+    let%bind entries =
+      Or_error.try_with (fun () ->
+        Sys_unix.ls_dir current_dir |> List.sort ~compare:String.compare)
+      |> Or_error.tag_s
+           ~tag:[%message "failed to list public directory" (current_dir : string)]
+    in
     entries
     |> List.filter ~f:(fun name -> not (String.is_prefix name ~prefix:"."))
     |> List.map ~f:(fun name ->
@@ -106,5 +120,5 @@ let read_assets ~public_dir =
     |> Or_error.combine_errors
     |> Or_error.map ~f:List.concat
   in
-  walk ~prefix_segments:[] ~current_dir:public_dir
+  walk ~prefix_segments:[] ~current_dir:cleaned_root
 ;;

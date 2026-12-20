@@ -58,10 +58,9 @@ let empty = Empty
 let fragment nodes = Fragment nodes
 let of_markdown md = Raw (Markdown.to_html_string md)
 
-(* Separates localStorage access from system prefers-color-scheme fallback, and marks the
-   document as JS-enabled so CSS fade-in never hides content when JS is unavailable. *)
+(* Separates localStorage access from system prefers-color-scheme fallback. *)
 let theme_bootstrap_js =
-  {|(function(){var r=document.documentElement;r.classList.add("js");var s=null;try{s=localStorage.getItem("theme");}catch(_){}var sys=false;try{sys=window.matchMedia("(prefers-color-scheme: dark)").matches;}catch(_){}if(s==="dark"||(s!=="light"&&sys)){r.classList.add("dark");}})();|}
+  {|(function(){var r=document.documentElement;var s=null;try{s=localStorage.getItem("theme");}catch(_){}var sys=false;try{sys=window.matchMedia("(prefers-color-scheme: dark)").matches;}catch(_){}if(s==="dark"||(s!=="light"&&sys)){r.classList.add("dark");}})();|}
 ;;
 
 let inline_theme_bootstrap_script () =

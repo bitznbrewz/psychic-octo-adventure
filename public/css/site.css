@@ -268,20 +268,21 @@ html.dark .theme-toggle-thumb {
   place-items: center;
 }
 
-html.js .orrery-stage {
+.orrery-stage.is-entering {
   opacity: 0;
   transform: scale(0.97);
+}
+
+.orrery-stage.is-ready {
+  opacity: 1;
+  transform: scale(1);
   transition: opacity 2.2s cubic-bezier(0.22, 1, 0.36, 1),
     transform 2.4s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-html.js .orrery-stage.is-ready {
-  opacity: 1;
-  transform: scale(1);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  html.js .orrery-stage {
+  .orrery-stage.is-entering,
+  .orrery-stage.is-ready {
     opacity: 1;
     transform: none;
     transition: none;

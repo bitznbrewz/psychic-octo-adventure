@@ -53,11 +53,14 @@ let build_command =
            load_and_plan ~config_path ~content_dir ~public_dir ~include_drafts
          in
          let protected_paths = [ config_path; content_dir; public_dir ] in
-         let%map () = Writer.publish ~output_dir ~protected_paths ~force plan.artifacts in
-         plan.summary
+         let%map warnings =
+           Writer.publish ~output_dir ~protected_paths ~force plan.artifacts
+         in
+         plan.summary, warnings
        in
        match result with
-       | Ok summary ->
+       | Ok (summary, warnings) ->
+         List.iter warnings ~f:(fun msg -> eprintf "Warning: %s\n" msg);
          printf
            "Built site into %s (%d posts, %d articles, %d generated, %d assets)\n"
            output_dir

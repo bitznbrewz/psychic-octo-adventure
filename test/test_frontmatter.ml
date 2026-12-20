@@ -209,6 +209,12 @@ Body
 let%expect_test "malformed URLs and invalid site base origins are rejected" =
   let url_cases =
     [ "https://example.org/path?a=1"
+    ; "https://127.0.0.1:8080/ok"
+    ; "https://[::1]/ok"
+    ; "https://[:::]"
+    ; "https://[1::2::3]"
+    ; "https://999.999.999.999"
+    ; "https://1.2.3"
     ; "https://bad host/path"
     ; "https://example.org:abc"
     ; "https://example.org:65536"
@@ -242,6 +248,20 @@ let%expect_test "malformed URLs and invalid site base origins are rejected" =
     (url
       (raw https://example.org/path?a=1)
       (result (Ok https://example.org/path?a=1)))
+    (url (raw https://127.0.0.1:8080/ok) (result (Ok https://127.0.0.1:8080/ok)))
+    (url (raw https://[::1]/ok) (result (Ok https://[::1]/ok)))
+    (url
+      (raw https://[:::])
+      (result (Error ("invalid IPv6 host in URL" (host [:::])))))
+    (url
+      (raw https://[1::2::3])
+      (result (Error ("invalid IPv6 host in URL" (host [1::2::3])))))
+    (url
+      (raw https://999.999.999.999)
+      (result (Error ("invalid host in URL" (host 999.999.999.999)))))
+    (url
+      (raw https://1.2.3)
+      (result (Error ("invalid host in URL" (host 1.2.3)))))
     (url
       (raw "https://bad host/path")
       (result (
@@ -304,5 +324,27 @@ let%expect_test "XML-incompatible Unicode scalars are rejected in metadata" =
       ("text contains XML-incompatible Unicode scalar"
        (field     title)
        (codepoint U+FFFE))))
+    |}]
+;;
+
+let%expect_test "YAML merge keys are rejected so draft intent cannot be silently dropped" =
+  let merge_key =
+    make_blog_source
+      ~slug_raw:"merge_draft"
+      {|---
+external: false
+title: Merge Test
+date: 2023-11-12
+<<: {draft: true}
+---
+Secret
+|}
+  in
+  print_s [%sexp (Bitz.Post.of_source merge_key : _ Or_error.t)];
+  [%expect
+    {|
+    (Error (
+      ("invalid blog post" (path content/blog/merge_draft.md))
+      "YAML merge key ('<<') is not supported in frontmatter"))
     |}]
 ;;

@@ -2,16 +2,10 @@
   var canvas = document.getElementById("orrery-canvas");
   var portal = document.getElementById("orrery-portal");
   var stage = canvas && canvas.parentElement;
-  if (!canvas || !canvas.getContext) {
-    if (stage) stage.classList.add("is-ready");
-    return;
-  }
+  if (!canvas || !canvas.getContext) return;
 
   var ctx = canvas.getContext("2d");
-  if (!ctx) {
-    if (stage) stage.classList.add("is-ready");
-    return;
-  }
+  if (!ctx) return;
 
   var motionQuery =
     window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -516,9 +510,15 @@
   }
 
   resize();
-  // Trigger smooth CSS fade-in once canvas is sized and ready
+  // Only hide for slow fade-in once orrery.js is running cleanly; never hides portal if script fails
+  if (stage && !reducedMotion) {
+    stage.classList.add("is-entering");
+  }
   rafId = requestAnimationFrame(function (ts) {
-    if (stage) stage.classList.add("is-ready");
+    if (stage) {
+      stage.classList.remove("is-entering");
+      stage.classList.add("is-ready");
+    }
     drawFrame(ts);
   });
 })();
