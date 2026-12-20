@@ -1,0 +1,6 @@
+((title "bitznbrewz blog")
+ (description "Periodic word soup delivered directly from my brain to the page")
+ (base_url "https://bitznbrewz.xyz")
+ (author "bitznbrewz")
+ (github_url "https://github.com/bitznbrewz")
+ (x_url "https://x.com/bitznbrewz"))

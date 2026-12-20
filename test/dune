@@ -1,0 +1,6 @@
+(library
+ (name bitz_tests)
+ (libraries bitz core expect_test_helpers_core base_quickcheck)
+ (inline_tests)
+ (preprocess
+  (pps ppx_jane)))

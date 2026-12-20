@@ -1,0 +1,5 @@
+(library
+ (name bitz)
+ (libraries core cmarkit yaml uri xmlm sexplib)
+ (preprocess
+  (pps ppx_jane)))
