@@ -11,6 +11,7 @@ module Fields : sig
 
   val required_string : t -> string -> string Or_error.t
   val optional_string : t -> string -> string option Or_error.t
+  val optional_string_list : t -> string -> string list Or_error.t
   val required_bool : t -> string -> bool Or_error.t
   val optional_bool : t -> string -> default:bool -> bool Or_error.t
   val required_date : t -> string -> Date.t Or_error.t

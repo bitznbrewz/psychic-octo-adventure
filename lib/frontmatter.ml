@@ -87,6 +87,28 @@ module Fields = struct
     | Some other -> type_error ~key ~expected:"string" other
   ;;
 
+  let optional_string_list t key =
+    match find t key with
+    | None -> Ok []
+    | Some (`A items) ->
+      List.mapi items ~f:(fun idx item ->
+        match item with
+        | `String s ->
+          let open Or_error.Let_syntax in
+          let trimmed = String.strip s in
+          if String.is_empty trimmed
+          then
+            Or_error.error_s
+              [%message
+                "frontmatter list item must not be empty" (key : string) (idx : int)]
+          else (
+            let%map () = validate_xml_utf8 ~field:(sprintf "%s[%d]" key idx) trimmed in
+            trimmed)
+        | other -> type_error ~key:(sprintf "%s[%d]" key idx) ~expected:"string" other)
+      |> Or_error.combine_errors
+    | Some other -> type_error ~key ~expected:"string list" other
+  ;;
+
   let required_bool t key =
     match find t key with
     | None ->

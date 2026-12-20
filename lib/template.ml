@@ -78,6 +78,10 @@ let site_header ~config ~active_route =
             ~active:(Route.equal active_route Route.Blog_index)
             ~href:Route.Blog_index
             "Blog"
+        ; nav_link
+            ~active:(Route.equal active_route Route.Tags_index)
+            ~href:Route.Tags_index
+            "Tags"
         ; nav_link ~active:false ~href:Route.Rss "RSS"
         ]
     ; div
@@ -164,6 +168,20 @@ let page_shell
     ]
 ;;
 
+let render_tag_pills tags =
+  let open Html in
+  if List.is_empty tags
+  then empty
+  else
+    div
+      ~attrs:[ class_ "tag-list" ]
+      (List.map tags ~f:(fun tag ->
+         a
+           ~href:(Route.Tag tag)
+           ~attrs:[ class_ "tag-pill" ]
+           [ text ("#" ^ Tag.to_string tag) ]))
+;;
+
 let post_list_item (post : Post.t) =
   let open Html in
   let link_node =
@@ -185,7 +203,7 @@ let post_list_item (post : Post.t) =
   in
   li
     ~attrs:[ class_ "entry-row" ]
-    [ div ~attrs:[ class_ "entry-title" ] [ link_node ]
+    [ div ~attrs:[ class_ "entry-title" ] [ link_node; render_tag_pills (Post.tags post) ]
     ; time
         ~datetime:(iso_date (Post.date post))
         ~attrs:[ class_ "entry-date" ]
@@ -263,12 +281,69 @@ let article_page ~config ~(metadata : Post.metadata) ~(article : Post.article) =
         [ header
             ~attrs:[ class_ "article-header" ]
             [ h1 [ text metadata.title ]
-            ; time
-                ~datetime:(iso_date metadata.date)
-                ~attrs:[ class_ "article-date" ]
-                [ text (format_date metadata.date) ]
+            ; div
+                ~attrs:[ class_ "article-meta" ]
+                [ time
+                    ~datetime:(iso_date metadata.date)
+                    ~attrs:[ class_ "article-date" ]
+                    [ text (format_date metadata.date) ]
+                ; render_tag_pills metadata.tags
+                ]
             ]
         ; div ~attrs:[ class_ "prose" ] [ of_markdown post_article.body ]
+        ]
+    ]
+;;
+
+let tags_index_page ~config ~site =
+  let open Html in
+  let tags = Site.tags site in
+  let body_node =
+    if List.is_empty tags
+    then p ~attrs:[ class_ "muted" ] [ text "No tagged posts yet." ]
+    else
+      ul
+        ~attrs:[ class_ "tag-directory" ]
+        (List.map tags ~f:(fun (tag, posts) ->
+           let count = List.length posts in
+           let label = if count = 1 then "1 post" else sprintf "%d posts" count in
+           li
+             [ a
+                 ~href:(Route.Tag tag)
+                 ~attrs:[ class_ "tag-pill tag-pill-large" ]
+                 [ text ("#" ^ Tag.to_string tag)
+                 ; span ~attrs:[ class_ "tag-count" ] [ text label ]
+                 ]
+             ]))
+  in
+  page_shell
+    ~config
+    ~page_title:(sprintf "Tags | %s" (Config.title config))
+    ~page_description:"Topics and tags."
+    ~canonical_url:
+      (Route.to_canonical_url ~base_url:(Config.base_url config) Route.Tags_index)
+    ~og_type:"website"
+    ~og_image:None
+    ~active_route:Route.Tags_index
+    [ section [ h1 [ text "Tags" ]; body_node ] ]
+;;
+
+let tag_page ~config ~tag ~posts =
+  let open Html in
+  let tag_str = Tag.to_string tag in
+  page_shell
+    ~config
+    ~page_title:(sprintf "#%s | %s" tag_str (Config.title config))
+    ~page_description:(sprintf "Posts tagged #%s." tag_str)
+    ~canonical_url:
+      (Route.to_canonical_url ~base_url:(Config.base_url config) (Route.Tag tag))
+    ~og_type:"website"
+    ~og_image:None
+    ~active_route:Route.Tags_index
+    [ section
+        [ h1 [ text ("#" ^ tag_str) ]
+        ; p ~attrs:[ class_ "muted" ] [ a ~href:Route.Tags_index [ text "← All tags" ] ]
+        ; ul ~attrs:[ class_ "entry-list" ] (List.map posts ~f:post_list_item)
         ]
     ]
 ;;

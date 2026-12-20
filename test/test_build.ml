@@ -117,27 +117,30 @@ let%expect_test
   [%expect
     {|
     ((plan.summary
-      ((published_posts 2) (article_pages 1) (generated_files 6)
+      ((published_posts 2) (article_pages 1) (tag_pages 0) (generated_files 7)
        (copied_assets 5)))
      (manifest
       (.nojekyll 404.html blog/index.html blog/the_struggle/index.html
        css/site.css favicon.ico favicon.svg index.html js/orrery.js js/theme.js
-       rss.xml)))
+       rss.xml tags/index.html)))
     ((exact_collision
-      (Error ("output path collision detected" (exact_duplicates (rss.xml)))))
+      (Error
+       "<site> [output]: (\"output path collision detected\" (exact_duplicates (rss.xml)))"))
      (case_collision
       (Error
-       ("case-insensitive output path collision detected"
-        (case_collisions ((INDEX.HTML index.html))))))
+        "<site> [output]: (\"case-insensitive output path collision detected\"\
+       \n (case_collisions ((INDEX.HTML index.html))))"))
      (prefix_collision
       (Error
-       ("output file-vs-directory prefix collision detected"
-        (prefix_conflicts
-         (((blog) (blog/index.html blog/the_struggle/index.html)))))))
+        "<site> [output]: (\"output file-vs-directory prefix collision detected\"\
+       \n (prefix_conflicts (((blog) (blog/index.html blog/the_struggle/index.html)))))"))
      (missing_assets
       (Error
-       ("missing required template assets"
-        (missing (css/site.css js/theme.js js/orrery.js favicon.svg favicon.ico))))))
+        "<site> [assets]: missing required template asset 'css/site.css'\
+       \n<site> [assets]: missing required template asset 'favicon.ico'\
+       \n<site> [assets]: missing required template asset 'favicon.svg'\
+       \n<site> [assets]: missing required template asset 'js/orrery.js'\
+       \n<site> [assets]: missing required template asset 'js/theme.js'")))
     |}]
 ;;
 

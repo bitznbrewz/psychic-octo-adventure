@@ -32,16 +32,16 @@ Set up a minimal valid workspace:
 1. Valid check and build succeed and stamp the .bitz-output ownership marker:
 
   $ bitz check
-  Check passed (1 posts, 1 articles, 6 generated, 5 assets)
+  Check passed (1 posts, 1 articles, 0 tags, 7 generated, 5 assets)
   $ bitz build -output pages
-  Built site into pages (1 posts, 1 articles, 6 generated, 5 assets)
+  Built site into pages (1 posts, 1 articles, 0 tags, 7 generated, 5 assets)
   $ test -f pages/.bitz-output && echo "marker-present"
   marker-present
 
 Rebuilding into an owned bitz directory succeeds without -force:
 
   $ bitz build -output pages
-  Built site into pages (1 posts, 1 articles, 6 generated, 5 assets)
+  Built site into pages (1 posts, 1 articles, 0 tags, 7 generated, 5 assets)
 
 2. Unsafe destinations are rejected without touching sentinel files:
 
@@ -67,7 +67,7 @@ Rebuilding into an owned bitz directory succeeds without -force:
 Passing -force intentionally replaces an unowned directory:
 
   $ bitz build -output unowned -force
-  Built site into unowned (1 posts, 1 articles, 6 generated, 5 assets)
+  Built site into unowned (1 posts, 1 articles, 0 tags, 7 generated, 5 assets)
   $ test -f unowned/.bitz-output && echo "now-owned"
   now-owned
 
@@ -135,7 +135,7 @@ Symlink input roots with trailing slash or /. are rejected:
   $ mkdir -p ro_out/locked && echo "old" > ro_out/locked/file.txt && echo "bitz-static-site-output" > ro_out/.bitz-output
   $ chmod 555 ro_out/locked
   $ bitz build -output ro_out 2>ro_err.txt
-  Built site into ro_out (1 posts, 1 articles, 6 generated, 5 assets)
+  Built site into ro_out (1 posts, 1 articles, 0 tags, 7 generated, 5 assets)
   $ grep -q "^Warning: published site successfully, but failed to clean up backup directory" ro_err.txt && echo "warned-cleanly"
   warned-cleanly
   $ test -f ro_out/index.html && echo "new-site-live"
@@ -164,3 +164,28 @@ Symlink input roots with trailing slash or /. are rejected:
   $ grep -q "^Build failed:" ro_parent_err.txt && echo "clean-error"
   clean-error
   $ chmod 755 ro_parent && rmdir ro_parent && rm ro_parent_err.txt
+
+8. Scaffolding new draft posts with `bitz new` and checking broken links:
+
+  $ bitz new "Core One Setup" -tags 3d-printing,ubiquiti -date 2026-12-20
+  Created content/blog/core-one-setup.md
+  $ bitz new "Core One Setup" -date 2026-12-20 >/dev/null 2>&1; echo "dup_exit=$?"
+  dup_exit=1
+  $ bitz check
+  Check passed (1 posts, 1 articles, 0 tags, 7 generated, 5 assets)
+  $ rm content/blog/core-one-setup.md
+
+  $ cat > content/blog/broken_link.md <<'EOF'
+  > ---
+  > external: false
+  > title: "Broken Link Post"
+  > date: 2026-12-20
+  > draft: false
+  > ---
+  > See [missing](/blog/nope/).
+  > EOF
+  $ bitz check 2>link_err.txt; echo "exit=$?"
+  exit=1
+  $ grep -q "content/blog/broken_link.md:7 \[link\]: unknown internal destination" link_err.txt && echo "line-reported"
+  line-reported
+  $ rm content/blog/broken_link.md link_err.txt

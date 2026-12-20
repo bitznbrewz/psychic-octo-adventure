@@ -14,4 +14,6 @@ val article_page
   -> article:Post.article
   -> Html.t
 
+val tags_index_page : config:Config.t -> site:Site.t -> Html.t
+val tag_page : config:Config.t -> tag:Tag.t -> posts:Post.t list -> Html.t
 val not_found_page : config:Config.t -> Html.t

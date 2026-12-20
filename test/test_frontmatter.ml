@@ -48,19 +48,23 @@ draft: true
     {|
     (parsed
       (metadata (
-        (slug the_struggle)
+        (slug        the_struggle)
+        (source_path content/blog/the_struggle.md)
         (title "Degeneracy and the Impending Identity Crisis")
         (date     2023-11-12)
         (draft    false)
-        (featured false)))
+        (featured false)
+        (tags ())))
       (destination (Article the_struggle)))
     (parsed
       (metadata (
-        (slug     ext_link)
-        (title    "External Post")
-        (date     2024-01-15)
-        (draft    true)
-        (featured false)))
+        (slug        ext_link)
+        (source_path content/blog/ext_link.md)
+        (title       "External Post")
+        (date        2024-01-15)
+        (draft       true)
+        (featured    false)
+        (tags ())))
       (destination (External https://example.com/post)))
     |}]
 ;;

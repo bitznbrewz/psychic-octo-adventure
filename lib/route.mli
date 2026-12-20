@@ -5,6 +5,8 @@ type t =
   | Home
   | Blog_index
   | Article of Slug.t
+  | Tags_index
+  | Tag of Tag.t
   | Rss
   | Static of Rel_path.t
   | Fragment of string

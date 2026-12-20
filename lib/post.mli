@@ -4,10 +4,12 @@ open! Core
 
 type metadata =
   { slug : Slug.t
+  ; source_path : Rel_path.t
   ; title : string
   ; date : Date.t
   ; draft : bool
   ; featured : bool
+  ; tags : Tag.t list
   }
 [@@deriving sexp_of]
 
@@ -28,11 +30,13 @@ type t =
   }
 
 val of_source : Source.t -> t Or_error.t
+val of_source_diagnostics : Source.t -> (t, Diagnostic.t list) Result.t
 val slug : t -> Slug.t
 val title : t -> string
 val date : t -> Date.t
 val draft : t -> bool
 val featured : t -> bool
+val tags : t -> Tag.t list
 val destination : t -> Route.t
 
 (** Deterministic publication order: newest date first, breaking ties by slug ascending. *)
