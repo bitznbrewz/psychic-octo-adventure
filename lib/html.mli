@@ -4,15 +4,13 @@ open! Core
 
     Invariants:
     - All text and attribute values are HTML-escaped.
-    - Element names are fixed by this module.
+    - Element and attribute names are fixed by this module.
     - Links take validated [Route.t] destinations.
-    - Raw HTML insertion is restricted to trusted [Markdown.t] values and small
-      theme-bootstrap scripts. *)
+    - Raw HTML insertion is restricted to trusted [Markdown.t] values. *)
 
 type t
 type attr
 
-val attr : string -> string -> attr
 val class_ : string -> attr
 val id : string -> attr
 val lang : string -> attr
@@ -22,8 +20,10 @@ val content : string -> attr
 val property : string -> attr
 val rel : string -> attr
 val type_ : string -> attr
+val title_attr : string -> attr
 val target_blank : attr list
 val aria_label : string -> attr
+val aria_hidden : bool -> attr
 val datetime : string -> attr
 val defer : attr
 val text : string -> t
@@ -33,6 +33,9 @@ val fragment : t list -> t
 (** Controlled boundary for trusted HTML produced by Cmarkit's safe Markdown renderer. *)
 val of_markdown : Markdown.t -> t
 
+(** Controlled boundary for static theme-bootstrap inline script in [head]. *)
+val inline_theme_bootstrap_script : unit -> t
+
 val html : ?attrs:attr list -> t list -> t
 val head : ?attrs:attr list -> t list -> t
 val body : ?attrs:attr list -> t list -> t
@@ -41,7 +44,6 @@ val meta : attr list -> t
 val link : href:Route.t -> attr list -> t
 val link_canonical : url:string -> t
 val script_src : src:Route.t -> ?attrs:attr list -> unit -> t
-val script_inline : string -> t
 val header : ?attrs:attr list -> t list -> t
 val nav : ?attrs:attr list -> t list -> t
 val main : ?attrs:attr list -> t list -> t

@@ -21,17 +21,18 @@ let to_href = function
 ;;
 
 let to_canonical_url ~base_url t =
+  let base_uri = External_url.to_uri base_url in
   match t with
   | External url -> External_url.to_string url
-  | Home | Blog_index | Article _ | Rss | Static _ | Fragment _ ->
-    External_url.to_string_no_trailing_slash base_url ^ to_href t
+  | Fragment id ->
+    Uri.with_fragment (Uri.with_path base_uri "/") (Some id) |> Uri.to_string
+  | Home | Blog_index | Article _ | Rss | Static _ ->
+    Uri.with_path base_uri (to_href t) |> Uri.to_string
 ;;
 
 let article_permalink ~base_url slug =
-  sprintf
-    "%s/blog/%s"
-    (External_url.to_string_no_trailing_slash base_url)
-    (Slug.to_string slug)
+  let base_uri = External_url.to_uri base_url in
+  Uri.with_path base_uri (sprintf "/blog/%s" (Slug.to_string slug)) |> Uri.to_string
 ;;
 
 let to_output_path = function

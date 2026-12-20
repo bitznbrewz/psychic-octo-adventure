@@ -1,14 +1,21 @@
 open! Core
 
-let css_route = Route.Static (Rel_path.of_string "css/site.css" |> Or_error.ok_exn)
-let theme_js_route = Route.Static (Rel_path.of_string "js/theme.js" |> Or_error.ok_exn)
-let orrery_js_route = Route.Static (Rel_path.of_string "js/orrery.js" |> Or_error.ok_exn)
-let favicon_svg_route = Route.Static (Rel_path.of_string "favicon.svg" |> Or_error.ok_exn)
-let favicon_ico_route = Route.Static (Rel_path.of_string "favicon.ico" |> Or_error.ok_exn)
+let rel_path_exn s = Rel_path.of_string s |> Or_error.ok_exn
+let css_path = rel_path_exn "css/site.css"
+let theme_js_path = rel_path_exn "js/theme.js"
+let orrery_js_path = rel_path_exn "js/orrery.js"
+let favicon_svg_path = rel_path_exn "favicon.svg"
+let favicon_ico_path = rel_path_exn "favicon.ico"
 
-let theme_bootstrap_js =
-  {|(function(){try{var s=localStorage.getItem("theme");var d=s==="dark"||(!s&&window.matchMedia("(prefers-color-scheme: dark)").matches);if(d){document.documentElement.classList.add("dark");}}catch(_){}})();|}
+let required_assets =
+  [ css_path; theme_js_path; orrery_js_path; favicon_svg_path; favicon_ico_path ]
 ;;
+
+let css_route = Route.Static css_path
+let theme_js_route = Route.Static theme_js_path
+let orrery_js_route = Route.Static orrery_js_path
+let favicon_svg_route = Route.Static favicon_svg_path
+let favicon_ico_route = Route.Static favicon_ico_path
 
 let format_date (date : Date.t) =
   let month =
@@ -138,10 +145,10 @@ let page_shell
              ~href:Route.Rss
              [ rel "alternate"
              ; type_ "application/rss+xml"
-             ; attr "title" (Config.title config)
+             ; title_attr (Config.title config)
              ]
          ; link ~href:css_route [ rel "stylesheet" ]
-         ; script_inline theme_bootstrap_js
+         ; inline_theme_bootstrap_script ()
          ; script_src ~src:theme_js_route ~attrs:[ defer ] ()
          ]
          @ extra_head)
@@ -201,8 +208,7 @@ let home_page ~config =
     [ section
         ~attrs:[ class_ "orrery-stage"; aria_label "Interactive celestial orrery" ]
         [ canvas
-            ~attrs:
-              [ id "orrery-canvas"; class_ "orrery-canvas"; attr "aria-hidden" "true" ]
+            ~attrs:[ id "orrery-canvas"; class_ "orrery-canvas"; aria_hidden true ]
             []
         ; a
             ~href:Route.Blog_index

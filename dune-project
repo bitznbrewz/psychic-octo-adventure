@@ -26,4 +26,8 @@
   xmlm
   uri
   (expect_test_helpers_core :with-test)
-  (base_quickcheck :with-test)))
+  (base_quickcheck :with-test)
+  (ocamlformat
+   (and
+    (= 0.30.0)
+    :with-test))))

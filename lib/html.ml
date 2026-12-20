@@ -47,14 +47,27 @@ let content v = attr "content" v
 let property v = attr "property" v
 let rel v = attr "rel" v
 let type_ v = attr "type" v
+let title_attr v = attr "title" v
 let target_blank = [ attr "target" "_blank"; attr "rel" "noopener noreferrer" ]
 let aria_label v = attr "aria-label" v
+let aria_hidden b = attr "aria-hidden" (Bool.to_string b)
 let datetime v = attr "datetime" v
 let defer = Boolean "defer"
 let text s = Text s
 let empty = Empty
 let fragment nodes = Fragment nodes
 let of_markdown md = Raw (Markdown.to_html_string md)
+
+(* Separates localStorage access from system prefers-color-scheme fallback, and marks the
+   document as JS-enabled so CSS fade-in never hides content when JS is unavailable. *)
+let theme_bootstrap_js =
+  {|(function(){var r=document.documentElement;r.classList.add("js");var s=null;try{s=localStorage.getItem("theme");}catch(_){}var sys=false;try{sys=window.matchMedia("(prefers-color-scheme: dark)").matches;}catch(_){}if(s==="dark"||(s!=="light"&&sys)){r.classList.add("dark");}})();|}
+;;
+
+let inline_theme_bootstrap_script () =
+  Element { tag = "script"; attrs = []; children = [ Raw theme_bootstrap_js ] }
+;;
+
 let el tag ?(attrs = []) children = Element { tag; attrs; children }
 let void tag attrs = Void { tag; attrs }
 let html = el "html"
@@ -70,7 +83,6 @@ let script_src ~src ?(attrs = []) () =
     { tag = "script"; attrs = attr "src" (Route.to_href src) :: attrs; children = [] }
 ;;
 
-let script_inline js = Element { tag = "script"; attrs = []; children = [ Raw js ] }
 let header = el "header"
 let nav = el "nav"
 let main = el "main"

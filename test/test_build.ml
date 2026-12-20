@@ -2,7 +2,7 @@ open! Core
 
 let sample_config =
   Bitz.Config.of_sexp_string
-    {|((title "What the Bitz")
+    {|((title "bitznbrewz blog")
        (description "Periodic word soup")
        (base_url "https://bitznbrewz.xyz")
        (author "Bitznbrewz")
@@ -10,15 +10,19 @@ let sample_config =
   |> Or_error.ok_exn
 ;;
 
-let%expect_test
-    "build plan excludes drafts, skips external article pages, and rejects collisions"
-  =
-  let sources =
-    [ { Bitz.Source.path =
-          Bitz.Rel_path.of_string "content/blog/the_struggle.md" |> Or_error.ok_exn
-      ; slug_raw = "the_struggle"
-      ; contents =
-          {|---
+let required_assets =
+  List.map Bitz.Template.required_assets ~f:(fun rel_path ->
+    { Bitz.Source.Asset.source_path = "public/" ^ Bitz.Rel_path.to_string rel_path
+    ; output_path = rel_path
+    })
+;;
+
+let sample_sources =
+  [ { Bitz.Source.path =
+        Bitz.Rel_path.of_string "content/blog/the_struggle.md" |> Or_error.ok_exn
+    ; slug_raw = "the_struggle"
+    ; contents =
+        {|---
 external: false
 title: "Published Essay"
 description: "Desc"
@@ -27,12 +31,12 @@ draft: false
 ---
 # Heading
 |}
-      }
-    ; { Bitz.Source.path =
-          Bitz.Rel_path.of_string "content/blog/draft_post.md" |> Or_error.ok_exn
-      ; slug_raw = "draft_post"
-      ; contents =
-          {|---
+    }
+  ; { Bitz.Source.path =
+        Bitz.Rel_path.of_string "content/blog/draft_post.md" |> Or_error.ok_exn
+    ; slug_raw = "draft_post"
+    ; contents =
+        {|---
 external: false
 title: "Draft Essay"
 date: 2025-01-01
@@ -40,12 +44,12 @@ draft: true
 ---
 Draft
 |}
-      }
-    ; { Bitz.Source.path =
-          Bitz.Rel_path.of_string "content/blog/ext_post.md" |> Or_error.ok_exn
-      ; slug_raw = "ext_post"
-      ; contents =
-          {|---
+    }
+  ; { Bitz.Source.path =
+        Bitz.Rel_path.of_string "content/blog/ext_post.md" |> Or_error.ok_exn
+    ; slug_raw = "ext_post"
+    ; contents =
+        {|---
 external: true
 title: "External Link"
 url: https://example.com/ext
@@ -53,41 +57,87 @@ date: 2024-05-01
 draft: false
 ---
 |}
-      }
-    ]
-  in
-  let assets =
-    [ { Bitz.Source.Asset.source_path = "public/css/site.css"
-      ; output_path = Bitz.Rel_path.of_string "css/site.css" |> Or_error.ok_exn
-      }
-    ]
-  in
+    }
+  ]
+;;
+
+let%expect_test
+    "build plan enforces required assets, excludes drafts, and detects exact, \
+     case-insensitive, and prefix collisions"
+  =
   let plan =
-    Bitz.Build.plan ~config:sample_config ~sources ~assets () |> Or_error.ok_exn
+    Bitz.Build.plan
+      ~config:sample_config
+      ~sources:sample_sources
+      ~assets:required_assets
+      ()
+    |> Or_error.ok_exn
   in
   let manifest = List.map plan.artifacts ~f:Bitz.Artifact.destination in
   print_s [%message (plan.summary : Bitz.Build.summary) (manifest : Bitz.Rel_path.t list)];
-  let colliding_assets =
-    { Bitz.Source.Asset.source_path = "public/rss.xml"
-    ; output_path = Bitz.Rel_path.of_string "rss.xml" |> Or_error.ok_exn
-    }
-    :: assets
-  in
-  let collision_result =
-    Bitz.Build.plan ~config:sample_config ~sources ~assets:colliding_assets ()
+  let check_assets extra =
+    Bitz.Build.plan
+      ~config:sample_config
+      ~sources:sample_sources
+      ~assets:(extra @ required_assets)
+      ()
     |> Or_error.map ~f:(fun _ -> ())
   in
-  print_s [%message (collision_result : unit Or_error.t)];
+  let exact_collision =
+    check_assets
+      [ { Bitz.Source.Asset.source_path = "public/rss.xml"
+        ; output_path = Bitz.Rel_path.of_string "rss.xml" |> Or_error.ok_exn
+        }
+      ]
+  in
+  let case_collision =
+    check_assets
+      [ { Bitz.Source.Asset.source_path = "public/INDEX.HTML"
+        ; output_path = Bitz.Rel_path.of_string "INDEX.HTML" |> Or_error.ok_exn
+        }
+      ]
+  in
+  let prefix_collision =
+    check_assets
+      [ { Bitz.Source.Asset.source_path = "public/blog"
+        ; output_path = Bitz.Rel_path.of_string "blog" |> Or_error.ok_exn
+        }
+      ]
+  in
+  let missing_assets =
+    Bitz.Build.plan ~config:sample_config ~sources:sample_sources ~assets:[] ()
+    |> Or_error.map ~f:(fun _ -> ())
+  in
+  print_s
+    [%message
+      (exact_collision : unit Or_error.t)
+        (case_collision : unit Or_error.t)
+        (prefix_collision : unit Or_error.t)
+        (missing_assets : unit Or_error.t)];
   [%expect
     {|
     ((plan.summary
       ((published_posts 2) (article_pages 1) (generated_files 6)
-       (copied_assets 1)))
+       (copied_assets 5)))
      (manifest
       (.nojekyll 404.html blog/index.html blog/the_struggle/index.html
-       css/site.css index.html rss.xml)))
-    (collision_result
-     (Error ("output path collision detected" (duplicates (rss.xml)))))
+       css/site.css favicon.ico favicon.svg index.html js/orrery.js js/theme.js
+       rss.xml)))
+    ((exact_collision
+      (Error ("output path collision detected" (exact_duplicates (rss.xml)))))
+     (case_collision
+      (Error
+       ("case-insensitive output path collision detected"
+        (case_collisions ((INDEX.HTML index.html))))))
+     (prefix_collision
+      (Error
+       ("output file-vs-directory prefix collision detected"
+        (prefix_conflicts
+         (((blog) (blog/index.html blog/the_struggle/index.html)))))))
+     (missing_assets
+      (Error
+       ("missing required template assets"
+        (missing (css/site.css js/theme.js js/orrery.js favicon.svg favicon.ico))))))
     |}]
 ;;
 

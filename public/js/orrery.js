@@ -1,12 +1,22 @@
 (function () {
   var canvas = document.getElementById("orrery-canvas");
   var portal = document.getElementById("orrery-portal");
-  if (!canvas || !canvas.getContext) return;
+  var stage = canvas && canvas.parentElement;
+  if (!canvas || !canvas.getContext) {
+    if (stage) stage.classList.add("is-ready");
+    return;
+  }
 
   var ctx = canvas.getContext("2d");
-  var reducedMotion =
-    window.matchMedia &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!ctx) {
+    if (stage) stage.classList.add("is-ready");
+    return;
+  }
+
+  var motionQuery =
+    window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)");
+  var reducedMotion = !!(motionQuery && motionQuery.matches);
+  var rafId = null;
 
   var PALETTES = {
     light: {
@@ -97,10 +107,11 @@
   }
 
   function resize() {
-    var rect = canvas.getBoundingClientRect();
+    var w = canvas.clientWidth || (stage ? stage.clientWidth : 0);
+    var h = canvas.clientHeight || (stage ? stage.clientHeight : 0);
     state.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    state.width = Math.max(1, Math.floor(rect.width));
-    state.height = Math.max(1, Math.floor(rect.height));
+    state.width = Math.max(1, Math.floor(w));
+    state.height = Math.max(1, Math.floor(h));
     canvas.width = Math.floor(state.width * state.dpr);
     canvas.height = Math.floor(state.height * state.dpr);
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
@@ -440,7 +451,37 @@
     }
 
     if (!reducedMotion) {
-      requestAnimationFrame(drawFrame);
+      rafId = requestAnimationFrame(drawFrame);
+    } else {
+      rafId = null;
+    }
+  }
+
+  function handleResize() {
+    resize();
+    if (reducedMotion) {
+      drawFrame(performance.now());
+    }
+  }
+
+  function handleMotionChange(ev) {
+    reducedMotion = !!ev.matches;
+    if (reducedMotion) {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      drawFrame(performance.now());
+    } else if (rafId === null) {
+      rafId = requestAnimationFrame(drawFrame);
+    }
+  }
+
+  if (motionQuery) {
+    if (motionQuery.addEventListener) {
+      motionQuery.addEventListener("change", handleMotionChange);
+    } else if (motionQuery.addListener) {
+      motionQuery.addListener(handleMotionChange);
     }
   }
 
@@ -466,20 +507,17 @@
     });
   }
 
-  var stage = canvas.parentElement;
-
   if (window.ResizeObserver) {
-    new ResizeObserver(function () {
-      resize();
-      if (reducedMotion) drawFrame(performance.now());
-    }).observe(canvas);
+    var ro = new ResizeObserver(handleResize);
+    if (stage) ro.observe(stage);
+    ro.observe(canvas);
   } else {
-    window.addEventListener("resize", resize);
+    window.addEventListener("resize", handleResize);
   }
 
   resize();
   // Trigger smooth CSS fade-in once canvas is sized and ready
-  requestAnimationFrame(function (ts) {
+  rafId = requestAnimationFrame(function (ts) {
     if (stage) stage.classList.add("is-ready");
     drawFrame(ts);
   });

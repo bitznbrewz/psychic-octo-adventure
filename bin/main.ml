@@ -39,6 +39,12 @@ let build_command =
          "-output"
          (optional_with_default "pages" string)
          ~doc:"DIR Target static pages directory (default: pages)"
+     and force =
+       flag
+         "-force"
+         no_arg
+         ~doc:
+           "Allow replacing an existing non-empty directory without a .bitz-output marker"
      in
      fun () ->
        let result =
@@ -46,7 +52,8 @@ let build_command =
          let%bind plan =
            load_and_plan ~config_path ~content_dir ~public_dir ~include_drafts
          in
-         let%map () = Writer.publish ~output_dir plan.artifacts in
+         let protected_paths = [ config_path; content_dir; public_dir ] in
+         let%map () = Writer.publish ~output_dir ~protected_paths ~force plan.artifacts in
          plan.summary
        in
        match result with

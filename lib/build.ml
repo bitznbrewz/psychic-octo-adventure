@@ -24,9 +24,25 @@ let route_output_path_exn route =
   |> Option.value_exn ~message:"expected internal route to have an output path"
 ;;
 
+let check_required_assets assets =
+  let present =
+    List.map assets ~f:(fun (asset : Source.Asset.t) -> asset.output_path)
+    |> Rel_path.Set.of_list
+  in
+  let missing =
+    List.filter Template.required_assets ~f:(fun req -> not (Set.mem present req))
+  in
+  if List.is_empty missing
+  then Ok ()
+  else
+    Or_error.error_s
+      [%message "missing required template assets" (missing : Rel_path.t list)]
+;;
+
 let plan ?(include_drafts = false) ~config ~sources ~assets () =
   let open Or_error.Let_syntax in
-  let%bind posts = List.map sources ~f:Post.of_source |> Or_error.combine_errors in
+  let%bind posts = List.map sources ~f:Post.of_source |> Or_error.combine_errors
+  and () = check_required_assets assets in
   let%bind site = Site.create ~include_drafts ~posts () in
   let article_artifacts =
     List.map (Site.articles site) ~f:(fun (metadata, article) ->

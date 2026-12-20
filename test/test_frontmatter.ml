@@ -96,3 +96,213 @@ Body
         (actual_kind string))))
     |}]
 ;;
+
+let%expect_test "indented --- inside YAML block scalar does not leak draft" =
+  let block_scalar_draft =
+    make_blog_source
+      ~slug_raw:"block_scalar"
+      {|---
+external: false
+title: Sample
+date: 2023-11-12
+description: |
+  First paragraph
+  ---
+  Second paragraph
+draft: true
+---
+Private body
+|}
+  in
+  let post = Bitz.Post.of_source block_scalar_draft |> Or_error.ok_exn in
+  let site = Bitz.Site.create ~posts:[ post ] () |> Or_error.ok_exn in
+  let description =
+    match post.content with
+    | Article { description; _ } -> description
+    | External _ -> None
+  in
+  print_s
+    [%message
+      "block_scalar"
+        ~draft:(Bitz.Post.draft post : bool)
+        (description : string option)
+        ~published_count:(List.length (Bitz.Site.published_posts site) : int)];
+  [%expect
+    {|
+    (block_scalar
+      (draft true)
+      (description ("First paragraph\n---\nSecond paragraph"))
+      (published_count 0))
+    |}]
+;;
+
+let%expect_test "multi-document YAML frontmatter is rejected" =
+  let multi_doc =
+    make_blog_source
+      ~slug_raw:"multi_doc"
+      {|---
+external: false
+title: First Doc
+date: 2023-11-12
+...
+draft: true
+---
+Body
+|}
+  in
+  print_s [%sexp (Bitz.Post.of_source multi_doc : _ Or_error.t)];
+  [%expect
+    {|
+    (Error (
+      ("invalid blog post" (path content/blog/multi_doc.md))
+      ("failed to parse YAML frontmatter" (
+        msg
+        "error calling parser: did not find expected <document start> character 0 position 0 returned: 0"))))
+    |}]
+;;
+
+let%expect_test "explicit null boolean flags are rejected rather than defaulting to false"
+  =
+  let null_draft =
+    make_blog_source
+      ~slug_raw:"null_draft"
+      {|---
+external: false
+title: Incomplete
+date: 2023-11-12
+draft:
+---
+Body
+|}
+  in
+  let explicit_null_draft =
+    make_blog_source
+      ~slug_raw:"explicit_null_draft"
+      {|---
+external: false
+title: Incomplete
+date: 2023-11-12
+draft: null
+---
+Body
+|}
+  in
+  List.iter [ null_draft; explicit_null_draft ] ~f:(fun src ->
+    print_s [%sexp (Bitz.Post.of_source src : _ Or_error.t)]);
+  [%expect
+    {|
+    (Error (
+      ("invalid blog post" (path content/blog/null_draft.md))
+      ("frontmatter field has unexpected type"
+        (key         draft)
+        (expected    bool)
+        (actual_kind null))))
+    (Error (
+      ("invalid blog post" (path content/blog/explicit_null_draft.md))
+      ("frontmatter field has unexpected type"
+        (key         draft)
+        (expected    bool)
+        (actual_kind null))))
+    |}]
+;;
+
+let%expect_test "malformed URLs and invalid site base origins are rejected" =
+  let url_cases =
+    [ "https://example.org/path?a=1"
+    ; "https://bad host/path"
+    ; "https://example.org:abc"
+    ; "https://example.org:65536"
+    ; "https://user:pass@example.org"
+    ; "ftp://example.org"
+    ]
+  in
+  List.iter url_cases ~f:(fun raw ->
+    print_s
+      [%message
+        "url"
+          (raw : string)
+          ~result:(Bitz.External_url.of_string raw : Bitz.External_url.t Or_error.t)]);
+  let origin_cases =
+    [ "https://bitznbrewz.xyz"
+    ; "https://bitznbrewz.xyz/"
+    ; "https://bitznbrewz.xyz/sub"
+    ; "https://bitznbrewz.xyz?q=1"
+    ; "https://bitznbrewz.xyz#frag"
+    ]
+  in
+  List.iter origin_cases ~f:(fun raw ->
+    print_s
+      [%message
+        "origin"
+          (raw : string)
+          ~result:
+            (Bitz.External_url.of_origin_string raw : Bitz.External_url.t Or_error.t)]);
+  [%expect
+    {|
+    (url
+      (raw https://example.org/path?a=1)
+      (result (Ok https://example.org/path?a=1)))
+    (url
+      (raw "https://bad host/path")
+      (result (
+        Error (
+          "URL must not contain whitespace or control characters"
+          (trimmed "https://bad host/path")))))
+    (url
+      (raw https://example.org:abc)
+      (result (Error ("URL port must be a valid integer" (port_str abc)))))
+    (url
+      (raw https://example.org:65536)
+      (result (Error ("URL port must be in range 1..65535" (port_str 65536)))))
+    (url
+      (raw https://user:pass@example.org)
+      (result (
+        Error (
+          "URL must not contain userinfo credentials"
+          (raw https://user:pass@example.org)))))
+    (url
+      (raw ftp://example.org)
+      (result (
+        Error (
+          "URL scheme must be http or https"
+          (raw    ftp://example.org)
+          (scheme ftp)))))
+    (origin (raw https://bitznbrewz.xyz) (result (Ok https://bitznbrewz.xyz)))
+    (origin (raw https://bitznbrewz.xyz/) (result (Ok https://bitznbrewz.xyz)))
+    (origin
+      (raw https://bitznbrewz.xyz/sub)
+      (result (
+        Error (
+          "site base_url must be a plain origin (scheme://host[:port]) without path, query, or fragment"
+          (url https://bitznbrewz.xyz/sub)))))
+    (origin
+      (raw https://bitznbrewz.xyz?q=1)
+      (result (
+        Error (
+          "site base_url must be a plain origin (scheme://host[:port]) without path, query, or fragment"
+          (url https://bitznbrewz.xyz?q=1)))))
+    (origin
+      (raw https://bitznbrewz.xyz#frag)
+      (result (
+        Error (
+          "site base_url must be a plain origin (scheme://host[:port]) without path, query, or fragment"
+          (url https://bitznbrewz.xyz#frag)))))
+    |}]
+;;
+
+let%expect_test "XML-incompatible Unicode scalars are rejected in metadata" =
+  let bad_title =
+    make_blog_source
+      ~slug_raw:"bad_unicode"
+      "---\nexternal: false\ntitle: \"Bad \\uFFFE Title\"\ndate: 2023-11-12\n---\nBody\n"
+  in
+  print_s [%sexp (Bitz.Post.of_source bad_title : _ Or_error.t)];
+  [%expect
+    {|
+    (Error (
+      ("invalid blog post" (path content/blog/bad_unicode.md))
+      ("text contains XML-incompatible Unicode scalar"
+       (field     title)
+       (codepoint U+FFFE))))
+    |}]
+;;

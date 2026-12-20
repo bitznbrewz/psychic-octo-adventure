@@ -1,5 +1,39 @@
 open! Core
 
+let is_xml_1_0_scalar code =
+  code = 0x09
+  || code = 0x0A
+  || code = 0x0D
+  || (code >= 0x20 && code <= 0xD7FF)
+  || (code >= 0xE000 && code <= 0xFFFD)
+  || (code >= 0x10000 && code <= 0x10FFFF)
+;;
+
+let validate_xml_utf8 ~field s =
+  let len = String.length s in
+  let rec loop pos =
+    if pos >= len
+    then Ok ()
+    else (
+      let dec = Stdlib.String.get_utf_8_uchar s pos in
+      if not (Stdlib.Uchar.utf_decode_is_valid dec)
+      then
+        Or_error.error_s
+          [%message "text contains invalid UTF-8 sequence" (field : string) (pos : int)]
+      else (
+        let code = Stdlib.Uchar.utf_decode_uchar dec |> Stdlib.Uchar.to_int in
+        if not (is_xml_1_0_scalar code)
+        then
+          Or_error.error_s
+            [%message
+              "text contains XML-incompatible Unicode scalar"
+                (field : string)
+                ~codepoint:(sprintf "U+%04X" code)]
+        else loop (pos + Stdlib.Uchar.utf_decode_length dec)))
+  in
+  loop 0
+;;
+
 module Fields = struct
   type t = Yaml.value String.Map.t
 
@@ -28,11 +62,14 @@ module Fields = struct
     | None | Some `Null ->
       Or_error.error_s [%message "missing required frontmatter field" (key : string)]
     | Some (`String s) ->
+      let open Or_error.Let_syntax in
       let trimmed = String.strip s in
       if String.is_empty trimmed
       then
         Or_error.error_s [%message "frontmatter field must not be empty" (key : string)]
-      else Ok trimmed
+      else (
+        let%map () = validate_xml_utf8 ~field:key trimmed in
+        trimmed)
     | Some other -> type_error ~key ~expected:"string" other
   ;;
 
@@ -40,14 +77,19 @@ module Fields = struct
     match find t key with
     | None | Some `Null -> Ok None
     | Some (`String s) ->
+      let open Or_error.Let_syntax in
       let trimmed = String.strip s in
-      if String.is_empty trimmed then Ok None else Ok (Some trimmed)
+      if String.is_empty trimmed
+      then Ok None
+      else (
+        let%map () = validate_xml_utf8 ~field:key trimmed in
+        Some trimmed)
     | Some other -> type_error ~key ~expected:"string" other
   ;;
 
   let required_bool t key =
     match find t key with
-    | None | Some `Null ->
+    | None ->
       Or_error.error_s [%message "missing required frontmatter field" (key : string)]
     | Some (`Bool b) -> Ok b
     | Some other -> type_error ~key ~expected:"bool" other
@@ -55,7 +97,7 @@ module Fields = struct
 
   let optional_bool t key ~default =
     match find t key with
-    | None | Some `Null -> Ok default
+    | None -> Ok default
     | Some (`Bool b) -> Ok b
     | Some other -> type_error ~key ~expected:"bool" other
   ;;
@@ -126,15 +168,24 @@ type split =
 
 let normalize_newlines s = String.substr_replace_all s ~pattern:"\r\n" ~with_:"\n"
 
+(** Recognizes a [---] frontmatter delimiter strictly at column 0, allowing only optional
+    trailing spaces or tabs so indented [---] lines inside YAML block scalars cannot close
+    frontmatter early. *)
+let is_column_zero_delimiter line =
+  String.is_prefix line ~prefix:"---"
+  && String.for_all (String.drop_prefix line 3) ~f:(fun c ->
+    Char.equal c ' ' || Char.equal c '\t')
+;;
+
 let split_frontmatter raw =
   let lines = normalize_newlines raw |> String.split ~on:'\n' in
   match lines with
-  | first :: rest when String.equal (String.strip first) "---" ->
+  | first :: rest when is_column_zero_delimiter first ->
     let rec loop acc line_no = function
       | [] ->
         Or_error.error_string
           "unterminated YAML frontmatter block (missing closing '---')"
-      | line :: tl when String.equal (String.strip line) "---" ->
+      | line :: tl when is_column_zero_delimiter line ->
         let yaml_block = List.rev acc |> String.concat ~sep:"\n" in
         let body = String.concat tl ~sep:"\n" in
         Ok (yaml_block, body, line_no + 1)
@@ -142,10 +193,35 @@ let split_frontmatter raw =
     in
     loop [] 2 rest
   | _ ->
-    Or_error.error_string "document must begin with a '---' YAML frontmatter delimiter"
+    Or_error.error_string
+      "document must begin with a column-zero '---' YAML frontmatter delimiter"
+;;
+
+let verify_single_yaml_document yaml_block =
+  match Yaml.Stream.parser yaml_block with
+  | Error (`Msg msg) ->
+    Or_error.error_s [%message "failed to parse YAML frontmatter" (msg : string)]
+  | Ok parser ->
+    let rec consume docs =
+      match Yaml.Stream.do_parse parser with
+      | Error (`Msg msg) ->
+        Or_error.error_s [%message "failed to parse YAML frontmatter" (msg : string)]
+      | Ok (Yaml.Stream.Event.Stream_end, _) ->
+        if docs > 1
+        then
+          Or_error.error_s
+            [%message "YAML frontmatter must contain at most one document" (docs : int)]
+        else Ok ()
+      | Ok (Yaml.Stream.Event.Document_start _, _) -> consume (docs + 1)
+      | Ok (Yaml.Stream.Event.Nothing, _) -> Ok ()
+      | Ok (_, _) -> consume docs
+    in
+    consume 0
 ;;
 
 let parse_yaml_mapping yaml_block =
+  let open Or_error.Let_syntax in
+  let%bind () = verify_single_yaml_document yaml_block in
   match Yaml.of_string yaml_block with
   | Error (`Msg msg) ->
     Or_error.error_s [%message "failed to parse YAML frontmatter" (msg : string)]
