@@ -472,7 +472,7 @@ ogImagePath: /blog/index.html
     content/blog/bad.md:8 [link]: unsafe or unsupported URI scheme 'javascript' in "javascript:/"
     content/blog/bad.md:9 [link]: unsafe or unsupported URI scheme 'file' in "FiLe:///"
     content/blog/bad.md:10 [link]: unsafe or unsupported URI scheme 'vbscript' in "vbscript:/blog/"
-    content/blog/bad.md:11 [link]: unsafe or unsupported URI scheme 'data (only data:image/{gif,png,jpeg,webp} allowed)' in "data:text/html,abc"
+    content/blog/bad.md:11 [link]: unsafe or unsupported URI scheme 'data (unsafe or malformed data:image URI)' in "data:text/html,abc"
     content/blog/bad.md:12 [link]: unsafe or unsupported URI scheme 'javascript' in "javascript:example"
     content/blog/bad.md:13 [image]: unknown internal image asset "/blog/good/"
     content/blog/bad.md:14 [link]: unknown heading fragment '#nonesuch' in destination "/blog/good/index.html#nonesuch"
@@ -566,5 +566,225 @@ See [broken](/blog/ghost/).
     content/blog/both_errors.md:11 [link]: unknown internal destination "/blog/missing/"
     content/blog/z_pub_dup.md [slug]: duplicate slug 'shared' (conflicts with content/blog/a_draft_dup.md)
     content/blog/z_pub_dup.md:7 [link]: unknown internal destination "/blog/ghost/"
+    |}]
+;;
+
+let extract_dom_ids html =
+  let len = String.length html in
+  let needle = "id=\"" in
+  let nlen = String.length needle in
+  let rec loop pos acc =
+    if pos + nlen >= len
+    then List.rev acc
+    else if String.equal (String.sub html ~pos ~len:nlen) needle
+    then (
+      let start = pos + nlen in
+      match String.index_from html start '"' with
+      | None -> List.rev acc
+      | Some close ->
+        let id = String.sub html ~pos:start ~len:(close - start) in
+        loop (close + 1) (id :: acc))
+    else loop (pos + 1) acc
+  in
+  loop 0 []
+;;
+
+let%expect_test
+    "R2 M2: footnotes in article, callout, headings named Fn-1, and cyclic footnotes \
+     never emit duplicate DOM IDs"
+  =
+  let md_src =
+    {|## Fn-1
+
+Main text referencing[^1] and cyclic[^a].
+
+```callout note
+Callout text referencing[^1].
+
+[^1]: Callout footnote body.
+```
+
+[^1]: Main footnote body.
+
+[^a]: Refers to[^b].
+
+[^b]: Refers back to[^a].
+|}
+  in
+  let md = Bitz.Markdown.of_string md_src |> Or_error.ok_exn in
+  let html = Bitz.Markdown.to_html_string md in
+  let ids = extract_dom_ids html in
+  let unique_ids = String.Set.of_list ids in
+  let all_unique = Int.equal (List.length ids) (Set.length unique_ids) in
+  print_s [%message "dom_ids" (all_unique : bool) (ids : string list)];
+  [%expect
+    {|
+    (dom_ids (all_unique true)
+     (ids
+      (fn-1 ref-1-fn-1-2 ref-1-fn-a ref-1-fn-1-3 fn-1-2 fn-a ref-1-fn-b fn-1-3
+       fn-b ref-2-fn-a)))
+    |}]
+;;
+
+let%expect_test
+    "R2 M1, M3, M5, L3: image destinations, Cmarkit safe-URI parity, encoded dot \
+     segments, whitespace, and asset fragments"
+  =
+  let post =
+    { Bitz.Source.path =
+        Bitz.Rel_path.of_string "content/blog/r2_links.md" |> Or_error.ok_exn
+    ; slug_raw = "r2_links"
+    ; contents =
+        {|---
+external: false
+title: R2 Links
+date: 2026-04-10
+---
+
+## Foo
+
+- ![frag img](#foo)
+- ![mailto img](mailto:test@example.org)
+- ![upper data](data:image/PNG;base64,iVBORw0KGgo=)
+- ![no comma data](data:image/png;base64)
+- [trailing space](</favicon.svg >)
+- [enc dotdot](/blog/%2e%2e/tags/)
+- [enc dot](/%2E/)
+- [enc mixed dot](/blog/.%2e/tags/)
+- [bad asset frag](/favicon.svg#%ZZ)
+- ![bad img frag](/favicon.svg#%ZZ)
+- [empty asset frag](/favicon.svg#)
+|}
+    }
+  in
+  (match
+     Bitz.Build.plan_with_diagnostics
+       ~config:sample_config
+       ~sources:[ post ]
+       ~assets:required_assets
+       ()
+   with
+   | Ok _ -> print_endline "UNEXPECTED OK"
+   | Error diags ->
+     List.iter diags ~f:(fun d -> print_endline (Bitz.Diagnostic.format_human d)));
+  [%expect
+    {|
+    content/blog/r2_links.md:9 [image]: image destination cannot be a bare fragment: "#foo"
+    content/blog/r2_links.md:10 [image]: unsafe or unsupported URI scheme 'mailto (not valid for image)' in "mailto:test@example.org"
+    content/blog/r2_links.md:11 [image]: unsafe or unsupported URI scheme 'data (unsafe or malformed data:image URI)' in "data:image/PNG;base64,iVBORw0KGgo="
+    content/blog/r2_links.md:12 [image]: unsafe or unsupported URI scheme 'data (unsafe or malformed data:image URI)' in "data:image/png;base64"
+    content/blog/r2_links.md:13 [link]: destination contains leading or trailing whitespace: "/favicon.svg "
+    content/blog/r2_links.md:14 [link]: ("percent-encoded path segment is unsafe or invalid" (seg %2e%2e))
+    content/blog/r2_links.md:15 [link]: ("percent-encoded path segment is unsafe or invalid" (seg %2E))
+    content/blog/r2_links.md:16 [link]: ("percent-encoded path segment is unsafe or invalid" (seg .%2e))
+    content/blog/r2_links.md:17 [link]: malformed percent-encoding in fragment in "/favicon.svg#%ZZ"
+    content/blog/r2_links.md:18 [image]: malformed percent-encoding in fragment in "/favicon.svg#%ZZ"
+    content/blog/r2_links.md:19 [link]: empty fragment in "/favicon.svg#"
+    |}]
+;;
+
+let%expect_test
+    "R2 M4: metadata error still reports independent ogImagePath and body link errors"
+  =
+  let post =
+    { Bitz.Source.path =
+        Bitz.Rel_path.of_string "content/blog/r2_meta_and_links.md" |> Or_error.ok_exn
+    ; slug_raw = "r2_meta_and_links"
+    ; contents =
+        {|---
+external: false
+title: Partial Meta
+date: 2026-04-10
+description: true
+ogImagePath: /none.png
+---
+
+See [bad](/dead).
+|}
+    }
+  in
+  (match
+     Bitz.Build.plan_with_diagnostics
+       ~config:sample_config
+       ~sources:[ post ]
+       ~assets:required_assets
+       ()
+   with
+   | Ok _ -> print_endline "UNEXPECTED OK"
+   | Error diags ->
+     List.iter diags ~f:(fun d -> print_endline (Bitz.Diagnostic.format_human d)));
+  [%expect
+    {|
+    content/blog/r2_meta_and_links.md [description]: ("frontmatter field has unexpected type" (key description) (expected string)
+     (actual_kind bool))
+    content/blog/r2_meta_and_links.md [ogImagePath]: referenced OG image '/none.png' does not exist in static assets
+    content/blog/r2_meta_and_links.md:9 [link]: unknown internal destination "/dead"
+    |}]
+;;
+
+let%expect_test "R2 L1 & L2: segment length bounds and percent-encoding of static assets" =
+  let s100 = String.make 100 'a' in
+  let s256 = String.make 256 'a' in
+  print_s
+    [%message
+      "length_bounds"
+        ~tag_100:(Or_error.is_ok (Bitz.Tag.of_string s100) : bool)
+        ~tag_256:(Or_error.is_error (Bitz.Tag.of_string s256) : bool)
+        ~slug_100:(Or_error.is_ok (Bitz.Slug.of_string s100) : bool)
+        ~slug_256:(Or_error.is_error (Bitz.Slug.of_string s256) : bool)];
+  let literal_pct_asset = Bitz.Rel_path.of_string "a%20b.png" |> Or_error.ok_exn in
+  let route = Bitz.Route.Static literal_pct_asset in
+  let href = Bitz.Route.to_href route in
+  let canonical =
+    Bitz.Route.to_canonical_url ~base_url:(Bitz.Config.base_url sample_config) route
+  in
+  print_s [%message "literal_pct_route" (href : string) (canonical : string)];
+  (* End-to-end check: ogImagePath /a%20b.png and Markdown link /a%2520b.png both pass
+     and rendered HTML contains encoded OG image URL *)
+  let pct_asset =
+    { Bitz.Source.Asset.source_path = "public/a%20b.png"
+    ; output_path = literal_pct_asset
+    }
+  in
+  let post =
+    { Bitz.Source.path =
+        Bitz.Rel_path.of_string "content/blog/pct_post.md" |> Or_error.ok_exn
+    ; slug_raw = "pct_post"
+    ; contents =
+        {|---
+external: false
+title: Percent Asset
+date: 2026-04-10
+ogImagePath: /a%20b.png
+---
+
+See ![literal percent](/a%2520b.png).
+|}
+    }
+  in
+  let plan =
+    Bitz.Build.plan
+      ~config:sample_config
+      ~sources:[ post ]
+      ~assets:(pct_asset :: required_assets)
+      ()
+    |> Or_error.ok_exn
+  in
+  let og_url_present =
+    List.exists plan.artifacts ~f:(function
+      | Bitz.Artifact.Generated { path; contents }
+        when String.equal (Bitz.Rel_path.to_string path) "blog/pct_post/index.html" ->
+        String.is_substring
+          contents
+          ~substring:{|content="https://bitznbrewz.xyz/a%2520b.png"|}
+      | _ -> false)
+  in
+  print_s [%message (og_url_present : bool)];
+  [%expect
+    {|
+    (length_bounds (tag_100 true) (tag_256 true) (slug_100 true) (slug_256 true))
+    (literal_pct_route (href /a%2520b.png)
+     (canonical https://bitznbrewz.xyz/a%2520b.png))
+    (og_url_present true)
     |}]
 ;;

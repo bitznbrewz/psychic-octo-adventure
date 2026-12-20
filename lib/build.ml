@@ -88,8 +88,9 @@ let dedup_posts_preferring_publishable ~include_drafts posts =
 ;;
 
 let plan_with_diagnostics ?(include_drafts = false) ~config ~sources ~assets () =
-  (* 1. Analyze every source, keeping partial metadata & extracted links even when a
-        post has custom-block errors. *)
+  (* 1. Analyze every source, keeping partial metadata, independently link-checkable
+        article data, and extracted links even when unrelated fields or custom blocks
+        failed validation. *)
   let sorted_sources =
     List.sort sources ~compare:(fun (a : Source.t) (b : Source.t) ->
       Rel_path.compare a.path b.path)
@@ -114,21 +115,18 @@ let plan_with_diagnostics ?(include_drafts = false) ~config ~sources ~assets () 
         then Set.add acc (route_output_path_exn (Route.Article slug))
         else acc)
   in
-  (* 3. Build partial site for rendering and link/fragment validation. *)
+  (* 3. Build partial site for rendering and collect ALL independently checkable
+        publishable articles (including articles that had metadata/block errors!). *)
   let all_valid_posts = List.filter_map analyzed ~f:(fun item -> item.post) in
   let deduped_posts =
     dedup_posts_preferring_publishable ~include_drafts all_valid_posts
   in
   let site = Site.create ~include_drafts ~posts:deduped_posts () |> Or_error.ok_exn in
-  (* Also validate links on every publishable article even if two publishable articles
-     shared a slug. *)
   let articles_to_check =
-    all_valid_posts
-    |> List.filter ~f:(fun p -> include_drafts || not (Post.draft p))
-    |> List.filter_map ~f:(fun p ->
-      match p.content with
-      | Post.Article art -> Some (p.metadata, art)
-      | Post.External _ -> None)
+    analyzed
+    |> List.filter_map ~f:(fun item -> item.checkable_article)
+    |> List.filter ~f:(fun (art : Post.checkable_article) ->
+      include_drafts || not art.draft)
   in
   let article_artifacts =
     List.map (Site.articles site) ~f:(fun (metadata, article) ->

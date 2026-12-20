@@ -27,11 +27,20 @@ type t =
   ; content : content
   }
 
+type checkable_article =
+  { source_path : Rel_path.t
+  ; slug : Slug.t
+  ; draft : bool
+  ; body : Markdown.t
+  ; og_image : Rel_path.t option
+  }
+
 type analyzed =
   { source_path : Rel_path.t
   ; slug : Slug.t option
   ; draft : bool option
   ; post : t option
+  ; checkable_article : checkable_article option
   ; diagnostics : Diagnostic.t list
   }
 
@@ -58,6 +67,7 @@ let analyze_source (source : Source.t) =
     ; slug = slug_opt
     ; draft = None
     ; post = None
+    ; checkable_article = None
     ; diagnostics = Diagnostic.sort diags
     }
   | Ok split ->
@@ -106,6 +116,7 @@ let analyze_source (source : Source.t) =
        ; slug = slug_opt
        ; draft = draft_opt
        ; post
+       ; checkable_article = None
        ; diagnostics
        }
      | Ok false ->
@@ -128,8 +139,20 @@ let analyze_source (source : Source.t) =
        let diagnostics =
          Diagnostic.sort (base_diags @ article_field_diags @ body_diags)
        in
-       (* Retain the analyzed post even when body_diags is non-empty so link checking still
-          runs on valid links in the same article! *)
+       (* Retain independently link-checkable article data whenever slug and draft
+          visibility are known, even if unrelated metadata like description/date failed. *)
+       let checkable_article =
+         match slug_res, draft_res with
+         | Ok slug, Ok draft ->
+           Some
+             { source_path = source.path
+             ; slug
+             ; draft
+             ; body
+             ; og_image = Option.join (Or_error.ok og_res)
+             }
+         | _ -> None
+       in
        let post =
          match
            ( slug_res
@@ -164,6 +187,7 @@ let analyze_source (source : Source.t) =
        ; slug = slug_opt
        ; draft = draft_opt
        ; post
+       ; checkable_article
        ; diagnostics
        }
      | Error _ ->
@@ -171,6 +195,7 @@ let analyze_source (source : Source.t) =
        ; slug = slug_opt
        ; draft = draft_opt
        ; post = None
+       ; checkable_article = None
        ; diagnostics = Diagnostic.sort base_diags
        })
 ;;

@@ -17,9 +17,16 @@ let is_valid_char = function
   | _ -> false
 ;;
 
+let max_length = 100
+
 let of_string raw =
   if String.is_empty raw
   then Or_error.error_string "slug must not be empty"
+  else if Int.(String.length raw > max_length)
+  then
+    Or_error.error_s
+      [%message
+        "slug exceeds maximum length" (max_length : int) ~length:(String.length raw : int)]
   else if not (String.for_all raw ~f:is_valid_char)
   then
     Or_error.error_s

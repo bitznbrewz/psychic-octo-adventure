@@ -4,7 +4,7 @@ open! Core
     schemes, and [ogImagePath] assets across publishable articles. *)
 
 val check
-  :  articles:(Post.metadata * Post.article) list
+  :  articles:Post.checkable_article list
   -> generated_paths:Rel_path.Set.t
   -> asset_paths:Rel_path.Set.t
   -> article_headings:String.Set.t Rel_path.Map.t

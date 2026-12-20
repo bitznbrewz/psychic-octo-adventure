@@ -12,6 +12,13 @@ type t =
   | External of External_url.t
 [@@deriving compare, equal, sexp_of]
 
+let encode_rel_path_href rel_path =
+  Rel_path.segments rel_path
+  |> List.map ~f:(fun seg -> Uri.pct_encode ~component:`Path seg)
+  |> String.concat ~sep:"/"
+  |> ( ^ ) "/"
+;;
+
 let to_href = function
   | Home -> "/"
   | Blog_index -> "/blog/"
@@ -19,24 +26,25 @@ let to_href = function
   | Tags_index -> "/tags/"
   | Tag tag -> sprintf "/tags/%s/" (Tag.to_string tag)
   | Rss -> "/rss.xml"
-  | Static rel_path -> "/" ^ Rel_path.to_string rel_path
-  | Fragment id -> "#" ^ id
+  | Static rel_path -> encode_rel_path_href rel_path
+  | Fragment id -> "#" ^ Uri.pct_encode ~component:`Fragment id
   | External url -> External_url.to_string url
 ;;
 
 let to_canonical_url ~base_url t =
-  let base_uri = External_url.to_uri base_url in
+  let origin = External_url.to_string_no_trailing_slash base_url in
   match t with
   | External url -> External_url.to_string url
-  | Fragment id ->
-    Uri.with_fragment (Uri.with_path base_uri "/") (Some id) |> Uri.to_string
+  | Fragment id -> origin ^ "/#" ^ Uri.pct_encode ~component:`Fragment id
   | Home | Blog_index | Article _ | Tags_index | Tag _ | Rss | Static _ ->
-    Uri.with_path base_uri (to_href t) |> Uri.to_string
+    origin ^ to_href t
 ;;
 
 let article_permalink ~base_url slug =
-  let base_uri = External_url.to_uri base_url in
-  Uri.with_path base_uri (sprintf "/blog/%s" (Slug.to_string slug)) |> Uri.to_string
+  sprintf
+    "%s/blog/%s"
+    (External_url.to_string_no_trailing_slash base_url)
+    (Slug.to_string slug)
 ;;
 
 let to_output_path = function

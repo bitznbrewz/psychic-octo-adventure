@@ -13,8 +13,8 @@ type t =
   ; links : link_ref list
   }
 
-(* IDs already present in page_shell / home_page templates so Markdown headings never
-   collide with layout DOM IDs. *)
+(* IDs already present in page_shell / home_page templates so Markdown headings and
+   footnotes never collide with layout DOM IDs. *)
 let reserved_template_ids =
   String.Set.of_list [ "main"; "theme-toggle"; "orrery-canvas"; "orrery-portal" ]
 ;;
@@ -40,22 +40,25 @@ let escape_attr buf s =
     | c -> Buffer.add_char buf c)
 ;;
 
+type footnote_entry =
+  { fn_id : string
+  ; ref_ids : string list ref
+  ; footnote : Cmarkit.Block.Footnote.t
+  ; defs : Cmarkit.Label.defs
+  ; scope_footnotes : (string, footnote_entry * string) Hashtbl.t
+  ; body_start_line : int
+  }
+
 type render_state =
   { path : Rel_path.t option
   ; seen_ids : String.Set.t ref
   ; heading_ids : String.Set.t ref
   ; links_rev : link_ref list ref
   ; diags_rev : Diagnostic.t list ref
+  ; footnotes_rev : footnote_entry list ref
   }
 
-let allocate_heading_id state raw_id =
-  let base_id =
-    match raw_id with
-    | Some s ->
-      let trimmed = String.strip s in
-      if String.is_empty trimmed then "section" else trimmed
-    | None -> "section"
-  in
+let allocate_unique_id state base_id =
   let unique_id =
     if not (Set.mem !(state.seen_ids) base_id)
     then base_id
@@ -67,29 +70,107 @@ let allocate_heading_id state raw_id =
       pick 2)
   in
   state.seen_ids := Set.add !(state.seen_ids) unique_id;
-  state.heading_ids := Set.add !(state.heading_ids) unique_id;
   unique_id
 ;;
 
-let rec render_doc_with_state ~state ~body_start_line doc =
+let allocate_heading_id state raw_id =
+  let base_id =
+    match raw_id with
+    | Some s ->
+      let trimmed = String.strip s in
+      if String.is_empty trimmed then "section" else trimmed
+    | None -> "section"
+  in
+  let id = allocate_unique_id state base_id in
+  state.heading_ids := Set.add !(state.heading_ids) id;
+  id
+;;
+
+let make_footnote_base_id label_key =
+  let stripped = String.lstrip label_key ~drop:(Char.equal '^') in
+  let slug =
+    String.map stripped ~f:(function
+      | ('a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_') as c -> Char.lowercase c
+      | _ -> '-')
+  in
+  if String.is_empty slug then "fn" else "fn-" ^ slug
+;;
+
+let rec render_doc_with_state ~state ~scope_footnotes ~body_start_line ~emit_endnotes doc =
+  let defs = Cmarkit.Doc.defs doc in
   let record_link ~is_image meta target =
     let line = meta_line ~body_start_line meta in
     state.links_rev := { target; line; is_image } :: !(state.links_rev)
   in
   let inline ctx = function
     | Cmarkit.Inline.Link (link, meta) ->
-      let defs = Cmarkit_renderer.Context.get_defs ctx in
-      (match Cmarkit.Inline.Link.reference_definition defs link with
+      let cur_defs = Cmarkit_renderer.Context.get_defs ctx in
+      (match Cmarkit.Inline.Link.reference_definition cur_defs link with
        | Some (Cmarkit.Link_definition.Def (ld, _)) ->
          let target =
            Option.value_map (Cmarkit.Link_definition.dest ld) ~default:"" ~f:fst
          in
-         record_link ~is_image:false meta target
-       | Some (Cmarkit.Block.Footnote.Def _) | None | Some _ -> ());
-      false
+         record_link ~is_image:false meta target;
+         false
+       | Some (Cmarkit.Block.Footnote.Def (fn, _)) ->
+         (* Coordinate footnote and backlink IDs through the shared document allocator so
+            footnotes inside main content and callouts never collide with each other or
+            with Markdown headings. *)
+         let label_key =
+           Cmarkit.Inline.Link.referenced_label link
+           |> Option.value_map ~default:"fn" ~f:Cmarkit.Label.key
+         in
+         let entry, text_label =
+           match Hashtbl.find scope_footnotes label_key with
+           | Some existing -> existing
+           | None ->
+             let fn_id = allocate_unique_id state (make_footnote_base_id label_key) in
+             let idx_str = Int.to_string (List.length !(state.footnotes_rev) + 1) in
+             let entry =
+               { fn_id
+               ; ref_ids = ref []
+               ; footnote = fn
+               ; defs
+               ; scope_footnotes
+               ; body_start_line
+               }
+             in
+             state.footnotes_rev := entry :: !(state.footnotes_rev);
+             let pair = entry, idx_str in
+             Hashtbl.set scope_footnotes ~key:label_key ~data:pair;
+             pair
+         in
+         let ref_n = List.length !(entry.ref_ids) + 1 in
+         let ref_id = allocate_unique_id state (sprintf "ref-%d-%s" ref_n entry.fn_id) in
+         entry.ref_ids := !(entry.ref_ids) @ [ ref_id ];
+         let buf = Cmarkit_renderer.Context.buffer ctx in
+         let is_full_ref =
+           match Cmarkit.Inline.Link.reference link with
+           | `Ref (`Full, _, _) -> true
+           | _ -> false
+         in
+         if is_full_ref
+         then (
+           Buffer.add_string buf "<a href=\"#";
+           escape_attr buf entry.fn_id;
+           Buffer.add_string buf "\" id=\"";
+           escape_attr buf ref_id;
+           Buffer.add_string buf "\" role=\"doc-noteref\">";
+           Cmarkit_renderer.Context.inline ctx (Cmarkit.Inline.Link.text link);
+           Buffer.add_string buf "</a>")
+         else (
+           Buffer.add_string buf "<sup><a href=\"#";
+           escape_attr buf entry.fn_id;
+           Buffer.add_string buf "\" id=\"";
+           escape_attr buf ref_id;
+           Buffer.add_string buf "\" role=\"doc-noteref\" class=\"fn-label\">";
+           escape_attr buf text_label;
+           Buffer.add_string buf "</a></sup>");
+         true
+       | None | Some _ -> false)
     | Cmarkit.Inline.Image (link, meta) ->
-      let defs = Cmarkit_renderer.Context.get_defs ctx in
-      (match Cmarkit.Inline.Link.reference_definition defs link with
+      let cur_defs = Cmarkit_renderer.Context.get_defs ctx in
+      (match Cmarkit.Inline.Link.reference_definition cur_defs link with
        | Some (Cmarkit.Link_definition.Def (ld, _)) ->
          let target =
            Option.value_map (Cmarkit.Link_definition.dest ld) ~default:"" ~f:fst
@@ -169,7 +250,12 @@ let rec render_doc_with_state ~state ~body_start_line doc =
            Cmarkit.Doc.of_string ~locs:true ~heading_auto_ids:true ~strict:false code
          in
          let body_html =
-           render_doc_with_state ~state ~body_start_line:(line + 1) inner_doc
+           render_doc_with_state
+             ~state
+             ~scope_footnotes:(Hashtbl.create (module String))
+             ~body_start_line:(line + 1)
+             ~emit_endnotes:false
+             inner_doc
          in
          Buffer.add_string buf (Custom_block.Callout.render_html ~kind ~body_html)
        | Some (lang, _) ->
@@ -183,7 +269,60 @@ let rec render_doc_with_state ~state ~body_start_line doc =
       (Cmarkit_html.renderer ~safe:true ())
       (Cmarkit_renderer.make ~inline ~block ())
   in
-  Cmarkit_renderer.doc_to_string renderer doc
+  let main_html = Cmarkit_renderer.doc_to_string renderer doc in
+  if (not emit_endnotes) || List.is_empty !(state.footnotes_rev)
+  then main_html
+  else (
+    (* Phase A: render every referenced footnote body (including nested references)
+       before emitting backlinks so ref_ids are complete and cycles terminate cleanly. *)
+    let rendered_bodies_rev = ref [] in
+    let rendered_count = ref 0 in
+    let rec drain_footnotes () =
+      let all = List.rev !(state.footnotes_rev) in
+      let pending = List.drop all !rendered_count in
+      match pending with
+      | [] -> ()
+      | _ ->
+        List.iter pending ~f:(fun entry ->
+          incr rendered_count;
+          let fn_doc =
+            Cmarkit.Doc.make
+              ~defs:entry.defs
+              (Cmarkit.Block.Footnote.block entry.footnote)
+          in
+          let fn_html =
+            render_doc_with_state
+              ~state
+              ~scope_footnotes:entry.scope_footnotes
+              ~body_start_line:entry.body_start_line
+              ~emit_endnotes:false
+              fn_doc
+          in
+          rendered_bodies_rev := (entry, fn_html) :: !rendered_bodies_rev);
+        drain_footnotes ()
+    in
+    drain_footnotes ();
+    (* Phase B: emit unified endnotes section with finalized backlinks. *)
+    let buf = Buffer.create (String.length main_html + 256) in
+    Buffer.add_string buf main_html;
+    Buffer.add_string buf "<section role=\"doc-endnotes\"><ol>\n";
+    List.iter (List.rev !rendered_bodies_rev) ~f:(fun (entry, fn_html) ->
+      Buffer.add_string buf "<li id=\"";
+      escape_attr buf entry.fn_id;
+      Buffer.add_string buf "\">\n";
+      Buffer.add_string buf fn_html;
+      Buffer.add_string buf "<span>";
+      let ref_ids = !(entry.ref_ids) in
+      let multi = List.length ref_ids > 1 in
+      List.iteri ref_ids ~f:(fun idx ref_id ->
+        Buffer.add_string buf "<a href=\"#";
+        escape_attr buf ref_id;
+        Buffer.add_string buf "\" role=\"doc-backlink\" class=\"fn-label\">↩";
+        if multi then Buffer.add_string buf (sprintf "<sup>%d</sup>" (idx + 1));
+        Buffer.add_string buf "</a>");
+      Buffer.add_string buf "</span></li>\n");
+    Buffer.add_string buf "</ol></section>\n";
+    Buffer.contents buf)
 ;;
 
 let analyze ?path ~body_start_line raw =
@@ -194,9 +333,17 @@ let analyze ?path ~body_start_line raw =
     ; heading_ids = ref String.Set.empty
     ; links_rev = ref []
     ; diags_rev = ref []
+    ; footnotes_rev = ref []
     }
   in
-  let html = render_doc_with_state ~state ~body_start_line doc in
+  let html =
+    render_doc_with_state
+      ~state
+      ~scope_footnotes:(Hashtbl.create (module String))
+      ~body_start_line
+      ~emit_endnotes:true
+      doc
+  in
   let analyzed =
     { html; heading_ids = !(state.heading_ids); links = List.rev !(state.links_rev) }
   in

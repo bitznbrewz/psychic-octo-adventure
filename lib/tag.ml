@@ -12,10 +12,19 @@ let is_valid_char = function
   | _ -> false
 ;;
 
+let max_length = 100
+
 let of_string raw =
   let trimmed = String.strip raw in
   if String.is_empty trimmed
   then Or_error.error_string "tag must not be empty"
+  else if Int.(String.length trimmed > max_length)
+  then
+    Or_error.error_s
+      [%message
+        "tag exceeds maximum length"
+          (max_length : int)
+          ~length:(String.length trimmed : int)]
   else if not (String.for_all trimmed ~f:is_valid_char)
   then
     Or_error.error_s

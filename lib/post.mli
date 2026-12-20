@@ -29,13 +29,25 @@ type t =
   ; content : content
   }
 
-(** Partial analysis outcome retaining slug, draft visibility, and (when metadata is valid)
-    the analyzed post even when custom Markdown blocks emit diagnostics. *)
+(** Independently link-checkable article data retained whenever [slug], [external: false],
+    and [draft] visibility are known — even if other metadata fields (like [description]
+    or [date]) failed validation. *)
+type checkable_article =
+  { source_path : Rel_path.t
+  ; slug : Slug.t
+  ; draft : bool
+  ; body : Markdown.t
+  ; og_image : Rel_path.t option
+  }
+
+(** Partial analysis outcome retaining slug, draft visibility, independently checkable
+    article data, and (when all metadata is valid) the complete post. *)
 type analyzed =
   { source_path : Rel_path.t
   ; slug : Slug.t option
   ; draft : bool option
   ; post : t option
+  ; checkable_article : checkable_article option
   ; diagnostics : Diagnostic.t list
   }
 
