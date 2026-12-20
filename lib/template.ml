@@ -11,6 +11,12 @@ let required_assets =
   [ css_path; theme_js_path; orrery_js_path; favicon_svg_path; favicon_ico_path ]
 ;;
 
+let page_shell_ids = String.Set.of_list [ "main"; "theme-toggle" ]
+
+let home_page_ids =
+  String.Set.of_list [ "main"; "theme-toggle"; "orrery-canvas"; "orrery-portal" ]
+;;
+
 let css_route = Route.Static css_path
 let theme_js_route = Route.Static theme_js_path
 let orrery_js_route = Route.Static orrery_js_path

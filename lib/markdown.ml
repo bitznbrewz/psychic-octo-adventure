@@ -10,6 +10,7 @@ type link_ref =
 type t =
   { html : string
   ; heading_ids : String.Set.t
+  ; anchor_ids : String.Set.t
   ; links : link_ref list
   }
 
@@ -42,7 +43,8 @@ let escape_attr buf s =
 
 type footnote_entry =
   { fn_id : string
-  ; ref_ids : string list ref
+  ; ref_ids_rev : string list ref
+  ; ref_count : int ref
   ; footnote : Cmarkit.Block.Footnote.t
   ; defs : Cmarkit.Label.defs
   ; scope_footnotes : (string, footnote_entry * string) Hashtbl.t
@@ -53,9 +55,11 @@ type render_state =
   { path : Rel_path.t option
   ; seen_ids : String.Set.t ref
   ; heading_ids : String.Set.t ref
+  ; footnote_ids : String.Set.t ref
   ; links_rev : link_ref list ref
   ; diags_rev : Diagnostic.t list ref
-  ; footnotes_rev : footnote_entry list ref
+  ; footnote_count : int ref
+  ; pending_footnotes : footnote_entry Queue.t
   }
 
 let allocate_unique_id state base_id =
@@ -125,24 +129,30 @@ let rec render_doc_with_state ~state ~scope_footnotes ~body_start_line ~emit_end
            | Some existing -> existing
            | None ->
              let fn_id = allocate_unique_id state (make_footnote_base_id label_key) in
-             let idx_str = Int.to_string (List.length !(state.footnotes_rev) + 1) in
+             state.footnote_ids := Set.add !(state.footnote_ids) fn_id;
+             incr state.footnote_count;
+             let idx_str = Int.to_string !(state.footnote_count) in
              let entry =
                { fn_id
-               ; ref_ids = ref []
+               ; ref_ids_rev = ref []
+               ; ref_count = ref 0
                ; footnote = fn
                ; defs
                ; scope_footnotes
                ; body_start_line
                }
              in
-             state.footnotes_rev := entry :: !(state.footnotes_rev);
+             Queue.enqueue state.pending_footnotes entry;
              let pair = entry, idx_str in
              Hashtbl.set scope_footnotes ~key:label_key ~data:pair;
              pair
          in
-         let ref_n = List.length !(entry.ref_ids) + 1 in
-         let ref_id = allocate_unique_id state (sprintf "ref-%d-%s" ref_n entry.fn_id) in
-         entry.ref_ids := !(entry.ref_ids) @ [ ref_id ];
+         incr entry.ref_count;
+         let ref_id =
+           allocate_unique_id state (sprintf "ref-%d-%s" !(entry.ref_count) entry.fn_id)
+         in
+         state.footnote_ids := Set.add !(state.footnote_ids) ref_id;
+         entry.ref_ids_rev := ref_id :: !(entry.ref_ids_rev);
          let buf = Cmarkit_renderer.Context.buffer ctx in
          let is_full_ref =
            match Cmarkit.Inline.Link.reference link with
@@ -270,38 +280,28 @@ let rec render_doc_with_state ~state ~scope_footnotes ~body_start_line ~emit_end
       (Cmarkit_renderer.make ~inline ~block ())
   in
   let main_html = Cmarkit_renderer.doc_to_string renderer doc in
-  if (not emit_endnotes) || List.is_empty !(state.footnotes_rev)
+  if (not emit_endnotes) || Queue.is_empty state.pending_footnotes
   then main_html
   else (
-    (* Phase A: render every referenced footnote body (including nested references)
-       before emitting backlinks so ref_ids are complete and cycles terminate cleanly. *)
+    (* Phase A: drain the FIFO queue of referenced footnotes (including nested references)
+       before emitting backlinks so ref_ids are complete and cycles terminate cleanly in
+       O(n) time. *)
     let rendered_bodies_rev = ref [] in
-    let rendered_count = ref 0 in
-    let rec drain_footnotes () =
-      let all = List.rev !(state.footnotes_rev) in
-      let pending = List.drop all !rendered_count in
-      match pending with
-      | [] -> ()
-      | _ ->
-        List.iter pending ~f:(fun entry ->
-          incr rendered_count;
-          let fn_doc =
-            Cmarkit.Doc.make
-              ~defs:entry.defs
-              (Cmarkit.Block.Footnote.block entry.footnote)
-          in
-          let fn_html =
-            render_doc_with_state
-              ~state
-              ~scope_footnotes:entry.scope_footnotes
-              ~body_start_line:entry.body_start_line
-              ~emit_endnotes:false
-              fn_doc
-          in
-          rendered_bodies_rev := (entry, fn_html) :: !rendered_bodies_rev);
-        drain_footnotes ()
-    in
-    drain_footnotes ();
+    while not (Queue.is_empty state.pending_footnotes) do
+      let entry = Queue.dequeue_exn state.pending_footnotes in
+      let fn_doc =
+        Cmarkit.Doc.make ~defs:entry.defs (Cmarkit.Block.Footnote.block entry.footnote)
+      in
+      let fn_html =
+        render_doc_with_state
+          ~state
+          ~scope_footnotes:entry.scope_footnotes
+          ~body_start_line:entry.body_start_line
+          ~emit_endnotes:false
+          fn_doc
+      in
+      rendered_bodies_rev := (entry, fn_html) :: !rendered_bodies_rev
+    done;
     (* Phase B: emit unified endnotes section with finalized backlinks. *)
     let buf = Buffer.create (String.length main_html + 256) in
     Buffer.add_string buf main_html;
@@ -312,8 +312,8 @@ let rec render_doc_with_state ~state ~scope_footnotes ~body_start_line ~emit_end
       Buffer.add_string buf "\">\n";
       Buffer.add_string buf fn_html;
       Buffer.add_string buf "<span>";
-      let ref_ids = !(entry.ref_ids) in
-      let multi = List.length ref_ids > 1 in
+      let ref_ids = List.rev !(entry.ref_ids_rev) in
+      let multi = !(entry.ref_count) > 1 in
       List.iteri ref_ids ~f:(fun idx ref_id ->
         Buffer.add_string buf "<a href=\"#";
         escape_attr buf ref_id;
@@ -331,9 +331,11 @@ let analyze ?path ~body_start_line raw =
     { path
     ; seen_ids = ref reserved_template_ids
     ; heading_ids = ref String.Set.empty
+    ; footnote_ids = ref String.Set.empty
     ; links_rev = ref []
     ; diags_rev = ref []
-    ; footnotes_rev = ref []
+    ; footnote_count = ref 0
+    ; pending_footnotes = Queue.create ()
     }
   in
   let html =
@@ -344,9 +346,9 @@ let analyze ?path ~body_start_line raw =
       ~emit_endnotes:true
       doc
   in
-  let analyzed =
-    { html; heading_ids = !(state.heading_ids); links = List.rev !(state.links_rev) }
-  in
+  let heading_ids = !(state.heading_ids) in
+  let anchor_ids = Set.union heading_ids !(state.footnote_ids) in
+  let analyzed = { html; heading_ids; anchor_ids; links = List.rev !(state.links_rev) } in
   analyzed, Diagnostic.sort !(state.diags_rev)
 ;;
 
@@ -362,5 +364,6 @@ let of_string raw =
 ;;
 
 let heading_ids (t : t) = t.heading_ids
+let anchor_ids (t : t) = t.anchor_ids
 let links (t : t) = t.links
 let to_html_string (t : t) = t.html

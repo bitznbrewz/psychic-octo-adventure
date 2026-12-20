@@ -39,6 +39,8 @@ type analyzed =
   { source_path : Rel_path.t
   ; slug : Slug.t option
   ; draft : bool option
+  ; tags : Tag.t list option
+  ; is_external : bool option
   ; post : t option
   ; checkable_article : checkable_article option
   ; diagnostics : Diagnostic.t list
@@ -66,6 +68,8 @@ let analyze_source (source : Source.t) =
     { source_path = source.path
     ; slug = slug_opt
     ; draft = None
+    ; tags = None
+    ; is_external = None
     ; post = None
     ; checkable_article = None
     ; diagnostics = Diagnostic.sort diags
@@ -96,6 +100,7 @@ let analyze_source (source : Source.t) =
         ]
     in
     let draft_opt = Or_error.ok draft_res in
+    let tags_opt = Or_error.ok tags_res in
     (match external_res with
      | Ok true ->
        let url_res = Frontmatter.Fields.required_url fields "url" in
@@ -115,6 +120,8 @@ let analyze_source (source : Source.t) =
        { source_path = source.path
        ; slug = slug_opt
        ; draft = draft_opt
+       ; tags = tags_opt
+       ; is_external = Some true
        ; post
        ; checkable_article = None
        ; diagnostics
@@ -186,6 +193,8 @@ let analyze_source (source : Source.t) =
        { source_path = source.path
        ; slug = slug_opt
        ; draft = draft_opt
+       ; tags = tags_opt
+       ; is_external = Some false
        ; post
        ; checkable_article
        ; diagnostics
@@ -194,6 +203,8 @@ let analyze_source (source : Source.t) =
        { source_path = source.path
        ; slug = slug_opt
        ; draft = draft_opt
+       ; tags = tags_opt
+       ; is_external = None
        ; post = None
        ; checkable_article = None
        ; diagnostics = Diagnostic.sort base_diags

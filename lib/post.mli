@@ -40,12 +40,14 @@ type checkable_article =
   ; og_image : Rel_path.t option
   }
 
-(** Partial analysis outcome retaining slug, draft visibility, independently checkable
-    article data, and (when all metadata is valid) the complete post. *)
+(** Partial analysis outcome retaining slug, draft visibility, parsed tags, independently
+    checkable article data, and (when all metadata is valid) the complete post. *)
 type analyzed =
   { source_path : Rel_path.t
   ; slug : Slug.t option
   ; draft : bool option
+  ; tags : Tag.t list option
+  ; is_external : bool option
   ; post : t option
   ; checkable_article : checkable_article option
   ; diagnostics : Diagnostic.t list

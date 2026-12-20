@@ -153,7 +153,7 @@ printer: Prusa
   [%expect
     {|
     content/blog/a_broken_meta.md [date]: ("invalid calendar date" (field date) (trimmed 2026-02-30))
-    content/blog/b_broken_links.md:10 [link]: unknown heading fragment '#nope' in current article
+    content/blog/b_broken_links.md:10 [link]: unknown fragment '#nope' in current article
     content/blog/b_broken_links.md:10 [link]: unknown internal destination "/blog/does-not-exist/"
     content/blog/c_bad_block.md:7 [print-spec]: (("missing required field" (key material))
      ("missing required field" (key nozzle_mm))
@@ -475,7 +475,7 @@ ogImagePath: /blog/index.html
     content/blog/bad.md:11 [link]: unsafe or unsupported URI scheme 'data (unsafe or malformed data:image URI)' in "data:text/html,abc"
     content/blog/bad.md:12 [link]: unsafe or unsupported URI scheme 'javascript' in "javascript:example"
     content/blog/bad.md:13 [image]: unknown internal image asset "/blog/good/"
-    content/blog/bad.md:14 [link]: unknown heading fragment '#nonesuch' in destination "/blog/good/index.html#nonesuch"
+    content/blog/bad.md:14 [link]: unknown fragment '#nonesuch' in destination "/blog/good/index.html#nonesuch"
     |}]
 ;;
 
@@ -787,4 +787,160 @@ See ![literal percent](/a%2520b.png).
      (canonical https://bitznbrewz.xyz/a%2520b.png))
     (og_url_present true)
     |}]
+;;
+
+let%expect_test
+    "R3 M1: partial metadata failures preserve self-URL fragment checks and valid tag \
+     destinations"
+  =
+  let post =
+    { Bitz.Source.path =
+        Bitz.Rel_path.of_string "content/blog/alpha.md" |> Or_error.ok_exn
+    ; slug_raw = "alpha"
+    ; contents =
+        {|---
+external: false
+title: Alpha
+date: 2026-04-12
+description: true
+tags: [ocaml]
+---
+
+- [ok tag](/tags/ocaml/)
+- [bad bare](#missing)
+- [bad dot](./#missing)
+- [bad self url](/blog/alpha/#missing)
+|}
+    }
+  in
+  (match
+     Bitz.Build.plan_with_diagnostics
+       ~config:sample_config
+       ~sources:[ post ]
+       ~assets:required_assets
+       ()
+   with
+   | Ok _ -> print_endline "UNEXPECTED OK"
+   | Error diags ->
+     List.iter diags ~f:(fun d -> print_endline (Bitz.Diagnostic.format_human d)));
+  [%expect
+    {|
+    content/blog/alpha.md [description]: ("frontmatter field has unexpected type" (key description) (expected string)
+     (actual_kind bool))
+    content/blog/alpha.md:10 [link]: unknown fragment '#missing' in current article
+    content/blog/alpha.md:11 [link]: unknown fragment '#missing' in destination "./#missing"
+    content/blog/alpha.md:12 [link]: unknown fragment '#missing' in destination "/blog/alpha/#missing"
+    |}]
+;;
+
+let%expect_test
+    "R3 M2 & M3: network authority validation, same-origin internal checks, and \
+     generated-page + template/footnote fragment checks"
+  =
+  let good_post =
+    { Bitz.Source.path =
+        Bitz.Rel_path.of_string "content/blog/r3_good.md" |> Or_error.ok_exn
+    ; slug_raw = "r3_good"
+    ; contents =
+        {|---
+external: false
+title: R3 Good
+date: 2026-04-12
+tags: [ocaml]
+---
+
+See note[^1], [skip](#main), [toggle](#theme-toggle), [fn](#fn-1),
+[home portal](/#orrery-portal), [same-origin ok](https://bitznbrewz.xyz/blog/r3_good/#main),
+[same-origin port](https://bitznbrewz.xyz:443/#orrery-portal),
+[same-origin proto-rel](//bitznbrewz.xyz/tags/ocaml/#main),
+[ext](https://example.org/docs).
+
+[^1]: Footnote body.
+|}
+    }
+  in
+  let good_res =
+    Bitz.Build.plan_with_diagnostics
+      ~config:sample_config
+      ~sources:[ good_post ]
+      ~assets:required_assets
+      ()
+  in
+  print_s [%message "r3_good_ok" ~ok:(Result.is_ok good_res : bool)];
+  let bad_post =
+    { Bitz.Source.path =
+        Bitz.Rel_path.of_string "content/blog/r3_bad.md" |> Or_error.ok_exn
+    ; slug_raw = "r3_bad"
+    ; contents =
+        {|---
+external: false
+title: R3 Bad
+date: 2026-04-12
+tags: [ocaml]
+---
+
+- ![wrong](https:#foo)
+- [missing](https:/blog/missing/)
+- ![invalid](//)
+- [abs missing](https://bitznbrewz.xyz/blog/missing/)
+- [proto missing](//bitznbrewz.xyz/blog/missing/)
+- [abs bad frag](https://bitznbrewz.xyz#missing)
+- ![abs html img](https://bitznbrewz.xyz/blog/r3_good/)
+- [bad tag frag](/tags/ocaml/#missing)
+- [bad blog frag](/blog/#missing)
+- [bad home frag](/#missing)
+- [bad rss frag](/rss.xml#foo)
+- [home-only id on article](#orrery-portal)
+|}
+    }
+  in
+  (match
+     Bitz.Build.plan_with_diagnostics
+       ~config:sample_config
+       ~sources:[ good_post; bad_post ]
+       ~assets:required_assets
+       ()
+   with
+   | Ok _ -> print_endline "UNEXPECTED OK"
+   | Error diags ->
+     List.iter diags ~f:(fun d -> print_endline (Bitz.Diagnostic.format_human d)));
+  [%expect
+    {|
+    (r3_good_ok (ok true))
+    content/blog/r3_bad.md:8 [image]: invalid URL "https:#foo": ("URL must include scheme://" (raw https:#foo))
+    content/blog/r3_bad.md:9 [link]: invalid URL "https:/blog/missing/": ("URL must include scheme://" (raw https:/blog/missing/))
+    content/blog/r3_bad.md:10 [image]: invalid URL "//": ("URL host must not be empty" (raw https://))
+    content/blog/r3_bad.md:11 [link]: unknown internal destination "https://bitznbrewz.xyz/blog/missing/"
+    content/blog/r3_bad.md:12 [link]: unknown internal destination "//bitznbrewz.xyz/blog/missing/"
+    content/blog/r3_bad.md:13 [link]: unknown fragment '#missing' in destination "https://bitznbrewz.xyz#missing"
+    content/blog/r3_bad.md:14 [image]: unknown internal image asset "https://bitznbrewz.xyz/blog/r3_good/"
+    content/blog/r3_bad.md:15 [link]: unknown fragment '#missing' in destination "/tags/ocaml/#missing"
+    content/blog/r3_bad.md:16 [link]: unknown fragment '#missing' in destination "/blog/#missing"
+    content/blog/r3_bad.md:17 [link]: unknown fragment '#missing' in destination "/#missing"
+    content/blog/r3_bad.md:18 [link]: unknown fragment '#foo' in destination "/rss.xml#foo"
+    content/blog/r3_bad.md:19 [link]: unknown fragment '#orrery-portal' in current article
+    |}]
+;;
+
+let%expect_test
+    "R3 L1: heading_ids stays heading-only while anchor_ids includes footnotes"
+  =
+  let refs = List.init 200 ~f:(fun i -> sprintf "[^n%d]" i) |> String.concat ~sep:" " in
+  let defs =
+    List.init 200 ~f:(fun i -> sprintf "[^n%d]: Note %d." i i) |> String.concat ~sep:"\n"
+  in
+  let md_src = sprintf "## Top\n\n%s\n\n%s\n" refs defs in
+  let md = Bitz.Markdown.of_string md_src |> Or_error.ok_exn in
+  let html = Bitz.Markdown.to_html_string md in
+  let ids = extract_dom_ids html in
+  let all_unique = Int.equal (List.length ids) (Set.length (String.Set.of_list ids)) in
+  print_s
+    [%message
+      "many_footnotes"
+        ~headings:(Set.length (Bitz.Markdown.heading_ids md) : int)
+        ~anchors:(Set.length (Bitz.Markdown.anchor_ids md) : int)
+        ~dom_ids:(List.length ids : int)
+        (all_unique : bool)];
+  [%expect
+    {| (many_footnotes (headings 1) (anchors 401) (dom_ids 401) (all_unique true)) |}]
 ;;

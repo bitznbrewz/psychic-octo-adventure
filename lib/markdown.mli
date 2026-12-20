@@ -29,8 +29,12 @@ val parse
 (** Convenience parser returning [Or_error.t]. *)
 val of_string : string -> t Or_error.t
 
-(** Exact set of heading IDs rendered in this document (for [#fragment] validation). *)
+(** Exact set of heading IDs rendered in this document. *)
 val heading_ids : t -> String.Set.t
+
+(** Exact set of all DOM anchor IDs rendered in this document (headings plus footnote and
+    footnote-backlink IDs, for [#fragment] validation). *)
+val anchor_ids : t -> String.Set.t
 
 (** All link, image, and non-email autolink targets extracted from rendered blocks. *)
 val links : t -> link_ref list

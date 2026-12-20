@@ -99,19 +99,24 @@ let plan_with_diagnostics ?(include_drafts = false) ~config ~sources ~assets () 
   let parse_diags = List.concat_map analyzed ~f:(fun item -> item.diagnostics) in
   let slug_diags, ambiguous_slugs = check_slug_duplicates analyzed in
   let asset_diags = check_required_assets assets in
-  (* 2. Track article paths belonging to failed or ambiguous slugs so valid posts linking
-        to them do not emit misleading cascading "unknown destination" errors. *)
+  (* 2. Track article paths that cannot be indexed cleanly (ambiguous duplicate slugs, or
+        failed non-external posts whose body/visibility could not be analyzed) so valid
+        posts linking to them do not emit misleading cascading "unknown destination"
+        errors. Non-ambiguous checkable articles ARE indexed directly below so links and
+        fragment checks against them remain active even on partial metadata errors. *)
   let ignored_paths =
     List.fold analyzed ~init:Rel_path.Set.empty ~f:(fun acc item ->
       match item.slug with
       | None -> acc
       | Some slug ->
         let is_ambiguous = Set.mem ambiguous_slugs slug in
-        let is_failed_publishable =
+        let is_uncheckable_failed_article =
           Option.is_none item.post
+          && Option.is_none item.checkable_article
+          && (not (Option.equal Bool.equal item.is_external (Some true)))
           && (include_drafts || not (Option.value item.draft ~default:false))
         in
-        if is_ambiguous || is_failed_publishable
+        if is_ambiguous || is_uncheckable_failed_article
         then Set.add acc (route_output_path_exn (Route.Article slug))
         else acc)
   in
@@ -138,20 +143,19 @@ let plan_with_diagnostics ?(include_drafts = false) ~config ~sources ~assets () 
       let path = route_output_path_exn (Route.Tag tag) in
       generated_html path (Template.tag_page ~config ~tag ~posts))
   in
+  let home_path = route_output_path_exn Route.Home in
+  let blog_index_path = route_output_path_exn Route.Blog_index in
+  let tags_index_path = route_output_path_exn Route.Tags_index in
+  let not_found_path = rel_path_exn "404.html" in
+  let rss_path = route_output_path_exn Route.Rss in
+  let nojekyll_path = rel_path_exn ".nojekyll" in
   let generated =
-    [ generated_html (route_output_path_exn Route.Home) (Template.home_page ~config)
-    ; generated_html
-        (route_output_path_exn Route.Blog_index)
-        (Template.blog_index_page ~config ~site)
-    ; generated_html
-        (route_output_path_exn Route.Tags_index)
-        (Template.tags_index_page ~config ~site)
-    ; generated_html (rel_path_exn "404.html") (Template.not_found_page ~config)
-    ; Artifact.Generated
-        { path = route_output_path_exn Route.Rss
-        ; contents = Feed.render_rss2 ~config ~site
-        }
-    ; Artifact.Generated { path = rel_path_exn ".nojekyll"; contents = "" }
+    [ generated_html home_path (Template.home_page ~config)
+    ; generated_html blog_index_path (Template.blog_index_page ~config ~site)
+    ; generated_html tags_index_path (Template.tags_index_page ~config ~site)
+    ; generated_html not_found_path (Template.not_found_page ~config)
+    ; Artifact.Generated { path = rss_path; contents = Feed.render_rss2 ~config ~site }
+    ; Artifact.Generated { path = nojekyll_path; contents = "" }
     ]
     @ article_artifacts
     @ tag_artifacts
@@ -165,20 +169,42 @@ let plan_with_diagnostics ?(include_drafts = false) ~config ~sources ~assets () 
     |> List.sort ~compare:(fun a b ->
       Rel_path.compare (Artifact.destination a) (Artifact.destination b))
   in
-  let generated_paths =
-    List.map generated ~f:Artifact.destination |> Rel_path.Set.of_list
-  in
   let asset_paths = List.map copied ~f:Artifact.destination |> Rel_path.Set.of_list in
-  let article_headings =
-    Site.articles site
-    |> List.filter_map ~f:(fun (meta, article) ->
-      if Set.mem ambiguous_slugs meta.slug
-      then None
-      else (
-        let path = route_output_path_exn (Route.Article meta.slug) in
-        Some (path, Markdown.heading_ids article.body)))
-    |> Rel_path.Map.of_alist_exn
+  (* Build validation destination & anchor indexes from all generated pages PLUS
+     non-ambiguous checkable articles and parsed publishable tags, so partial metadata
+     failures neither hide fragment errors nor emit spurious unknown-tag errors. *)
+  let base_page_anchors =
+    Rel_path.Map.of_alist_exn
+      [ home_path, Template.home_page_ids
+      ; blog_index_path, Template.page_shell_ids
+      ; tags_index_path, Template.page_shell_ids
+      ; not_found_path, Template.page_shell_ids
+      ; rss_path, String.Set.empty
+      ; nojekyll_path, String.Set.empty
+      ]
   in
+  let page_anchors_with_articles =
+    List.fold articles_to_check ~init:base_page_anchors ~f:(fun acc art ->
+      if Set.mem ambiguous_slugs art.slug
+      then acc
+      else (
+        let path = route_output_path_exn (Route.Article art.slug) in
+        let anchors = Set.union Template.page_shell_ids (Markdown.anchor_ids art.body) in
+        Map.set acc ~key:path ~data:anchors))
+  in
+  let page_anchors =
+    List.fold analyzed ~init:page_anchors_with_articles ~f:(fun acc item ->
+      let is_publishable =
+        include_drafts || not (Option.value item.draft ~default:false)
+      in
+      match is_publishable, item.tags with
+      | true, Some tags ->
+        List.fold tags ~init:acc ~f:(fun acc tag ->
+          let path = route_output_path_exn (Route.Tag tag) in
+          Map.set acc ~key:path ~data:Template.page_shell_ids)
+      | _ -> acc)
+  in
+  let validation_generated_paths = Map.key_set page_anchors in
   (* 4. Validate output collisions & internal links/fragments *)
   let collision_diags =
     match Artifact.check_unique_destinations artifacts with
@@ -187,10 +213,12 @@ let plan_with_diagnostics ?(include_drafts = false) ~config ~sources ~assets () 
   in
   let link_diags =
     Link_check.check
+      ~base_url:(Config.base_url config)
       ~articles:articles_to_check
-      ~generated_paths
+      ~generated_paths:validation_generated_paths
       ~asset_paths
-      ~article_headings
+      ~page_anchors
+      ~article_base_anchors:Template.page_shell_ids
       ~ignored_paths
   in
   let all_diags =

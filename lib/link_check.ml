@@ -29,15 +29,73 @@ let extract_scheme target =
   | _ -> None
 ;;
 
-type scheme_classification =
+type target_classification =
   | Allowed_external
   | Unsafe_scheme of string
-  | Internal_relative
+  | Invalid_external_url of string
+  | Internal_relative of string
+
+type origin =
+  { scheme : string
+  ; host : string
+  ; port : int option
+  }
+
+let effective_port ~scheme uri =
+  match Uri.port uri with
+  | Some p -> Some p
+  | None ->
+    (match scheme with
+     | "http" -> Some 80
+     | "https" -> Some 443
+     | _ -> None)
+;;
+
+let origin_of_base_url base_url =
+  let uri = External_url.to_uri base_url in
+  let scheme = Uri.scheme uri |> Option.value ~default:"https" |> String.lowercase in
+  let host = Uri.host uri |> Option.value ~default:"" |> String.lowercase in
+  let port = effective_port ~scheme uri in
+  { scheme; host; port }
+;;
+
+let is_same_origin ~site_origin uri =
+  match Uri.scheme uri, Uri.host uri with
+  | Some s, Some h ->
+    let scheme = String.lowercase s in
+    let host = String.lowercase h in
+    let port = effective_port ~scheme uri in
+    String.equal scheme site_origin.scheme
+    && String.equal host site_origin.host
+    && Option.equal Int.equal port site_origin.port
+  | _ -> false
+;;
+
+let strip_scheme_and_authority target =
+  let after_slashes =
+    match String.substr_index target ~pattern:"://" with
+    | Some idx -> String.drop_prefix target (idx + 3)
+    | None -> String.drop_prefix target 2
+  in
+  let stop =
+    String.lfindi after_slashes ~f:(fun _ c ->
+      Char.equal c '/' || Char.equal c '?' || Char.equal c '#')
+    |> Option.value ~default:(String.length after_slashes)
+  in
+  let suffix = String.drop_prefix after_slashes stop in
+  if String.is_empty suffix
+  then "/"
+  else if Char.equal suffix.[0] '/'
+  then suffix
+  else "/" ^ suffix
+;;
 
 (* Aligns strictly with Cmarkit's safe renderer ([Cmarkit.Inline.Link.is_unsafe]) so any
    destination Cmarkit would blank to "" (e.g. uppercase data:image/PNG or missing comma)
-   is rejected here as well, and restricts images to HTTP(S) and safe data:image URIs. *)
-let classify_target ~is_image target =
+   is rejected here as well, validates network authorities on HTTP(S) and protocol-relative
+   URLs, resolves same-origin URLs into internal checks, and restricts images to HTTP(S)
+   and safe data:image URIs. *)
+let classify_target ~site_origin ~is_image target =
   if Cmarkit.Inline.Link.is_unsafe target
   then (
     let reason =
@@ -48,11 +106,27 @@ let classify_target ~is_image target =
     in
     Unsafe_scheme reason)
   else if String.is_prefix target ~prefix:"//"
-  then Allowed_external
+  then (
+    let synthetic = site_origin.scheme ^ ":" ^ target in
+    match External_url.of_string synthetic with
+    | Error err -> Invalid_external_url (Error.to_string_hum err)
+    | Ok valid ->
+      let uri = External_url.to_uri valid in
+      if is_same_origin ~site_origin uri
+      then Internal_relative (strip_scheme_and_authority target)
+      else Allowed_external)
   else (
     match extract_scheme target with
-    | None -> Internal_relative
-    | Some ("http" | "https" | "data") -> Allowed_external
+    | None -> Internal_relative target
+    | Some ("http" | "https") ->
+      (match External_url.of_string target with
+       | Error err -> Invalid_external_url (Error.to_string_hum err)
+       | Ok valid ->
+         let uri = External_url.to_uri valid in
+         if is_same_origin ~site_origin uri
+         then Internal_relative (strip_scheme_and_authority target)
+         else Allowed_external)
+    | Some "data" -> Allowed_external
     | Some (("mailto" | "tel") as s) ->
       if is_image
       then Unsafe_scheme (sprintf "%s (not valid for image)" s)
@@ -161,9 +235,11 @@ let candidate_rel_paths ~current_slug raw_path =
 ;;
 
 let check_article
+      ~site_origin
       ~generated_paths
       ~asset_paths
-      ~article_headings
+      ~page_anchors
+      ~article_base_anchors
       ~ignored_paths
       (article : Post.checkable_article)
   =
@@ -171,6 +247,7 @@ let check_article
   let add ?line ~field msg =
     diags := Diagnostic.create ~path:article.source_path ?line ~field msg :: !diags
   in
+  let self_anchors = Set.union article_base_anchors (Markdown.anchor_ids article.body) in
   (* Validate ogImagePath points to a real copied image asset (never generated HTML) *)
   Option.iter article.og_image ~f:(fun img_path ->
     if not (Set.mem asset_paths img_path)
@@ -202,15 +279,17 @@ let check_article
         ~field
         (sprintf "destination contains leading or trailing whitespace: %S" target)
     else (
-      match classify_target ~is_image target with
+      match classify_target ~site_origin ~is_image target with
       | Allowed_external -> ()
       | Unsafe_scheme scheme ->
         add
           ~line
           ~field
           (sprintf "unsafe or unsupported URI scheme '%s' in %S" scheme target)
-      | Internal_relative ->
-        let raw_path, frag_opt = split_fragment target in
+      | Invalid_external_url reason ->
+        add ~line ~field (sprintf "invalid URL %S: %s" target reason)
+      | Internal_relative internal_target ->
+        let raw_path, frag_opt = split_fragment internal_target in
         let decoded_frag_res =
           match frag_opt with
           | None -> Ok None
@@ -233,12 +312,12 @@ let check_article
             | Error msg -> add ~line ~field (sprintf "%s in %S" msg target)
             | Ok None -> add ~line ~field "empty link destination"
             | Ok (Some frag) ->
-              if not (Set.mem (Markdown.heading_ids article.body) frag)
+              if not (Set.mem self_anchors frag)
               then
                 add
                   ~line
                   ~field
-                  (sprintf "unknown heading fragment '#%s' in current article" frag))
+                  (sprintf "unknown fragment '#%s' in current article" frag))
         else (
           match candidate_rel_paths ~current_slug:article.slug raw_path with
           | Error err -> add ~line ~field (Error.to_string_hum err)
@@ -270,18 +349,16 @@ let check_article
                  | Error msg -> add ~line ~field (sprintf "%s in %S" msg target)
                  | Ok None -> ()
                  | Ok (Some frag) ->
-                   (match Map.find article_headings matched_path with
-                    | None -> ()
-                    | Some headings ->
-                      if not (Set.mem headings frag)
-                      then
-                        add
-                          ~line
-                          ~field
-                          (sprintf
-                             "unknown heading fragment '#%s' in destination %S"
-                             frag
-                             target)))
+                   let anchors =
+                     Map.find page_anchors matched_path
+                     |> Option.value ~default:String.Set.empty
+                   in
+                   if not (Set.mem anchors frag)
+                   then
+                     add
+                       ~line
+                       ~field
+                       (sprintf "unknown fragment '#%s' in destination %S" frag target))
               | None, Some _ ->
                 (match decoded_frag_res with
                  | Error msg -> add ~line ~field (sprintf "%s in %S" msg target)
@@ -292,9 +369,25 @@ let check_article
   List.rev !diags
 ;;
 
-let check ~articles ~generated_paths ~asset_paths ~article_headings ~ignored_paths =
+let check
+      ~base_url
+      ~articles
+      ~generated_paths
+      ~asset_paths
+      ~page_anchors
+      ~article_base_anchors
+      ~ignored_paths
+  =
+  let site_origin = origin_of_base_url base_url in
   articles
   |> List.concat_map ~f:(fun article ->
-    check_article ~generated_paths ~asset_paths ~article_headings ~ignored_paths article)
+    check_article
+      ~site_origin
+      ~generated_paths
+      ~asset_paths
+      ~page_anchors
+      ~article_base_anchors
+      ~ignored_paths
+      article)
   |> Diagnostic.sort
 ;;

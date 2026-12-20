@@ -5,6 +5,12 @@ open! Core
 (** Static assets referenced by templates that must be present in [public/]. *)
 val required_assets : Rel_path.t list
 
+(** DOM element IDs emitted by [page_shell] on every HTML page. *)
+val page_shell_ids : String.Set.t
+
+(** DOM element IDs emitted on the home page (includes [page_shell_ids]). *)
+val home_page_ids : String.Set.t
+
 val home_page : config:Config.t -> Html.t
 val blog_index_page : config:Config.t -> site:Site.t -> Html.t
 
