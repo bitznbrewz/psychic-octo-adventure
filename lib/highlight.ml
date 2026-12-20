@@ -340,6 +340,20 @@ let highlight_yaml buf s =
     if idx < last_idx then Buffer.add_char buf '\n')
 ;;
 
+let scan_gcode_number s ~pos =
+  let len = String.length s in
+  let rec loop i seen_dot =
+    if i >= len
+    then len
+    else (
+      match s.[i] with
+      | '0' .. '9' -> loop (i + 1) seen_dot
+      | '.' when not seen_dot -> loop (i + 1) true
+      | _ -> i)
+  in
+  loop pos false
+;;
+
 let highlight_gcode buf s =
   let lines = String.split s ~on:'\n' in
   let last_idx = List.length lines - 1 in
@@ -356,14 +370,17 @@ let highlight_gcode buf s =
       else (
         match code_part.[i] with
         | ('G' | 'M' | 'T') when i + 1 < len && Char.is_digit code_part.[i + 1] ->
-          let j = scan_number code_part ~pos:(i + 1) in
+          let j = scan_gcode_number code_part ~pos:(i + 1) in
           add_span buf "tok-kw" (String.sub code_part ~pos:i ~len:(j - i));
           loop j
-        | ('X' | 'Y' | 'Z' | 'E' | 'F' | 'S' | 'P')
+        | ('X' | 'Y' | 'Z' | 'E' | 'F' | 'S' | 'P' | 'I' | 'J' | 'K' | 'R')
           when i + 1 < len
-               && (Char.is_digit code_part.[i + 1] || Char.equal code_part.[i + 1] '-') ->
+               && (Char.is_digit code_part.[i + 1]
+                   || (Char.equal code_part.[i + 1] '-'
+                       && i + 2 < len
+                       && Char.is_digit code_part.[i + 2])) ->
           let start_num = if Char.equal code_part.[i + 1] '-' then i + 2 else i + 1 in
-          let j = scan_number code_part ~pos:start_num in
+          let j = scan_gcode_number code_part ~pos:start_num in
           add_span buf "tok-type" (String.of_char code_part.[i]);
           add_span buf "tok-num" (String.sub code_part ~pos:(i + 1) ~len:(j - i - 1));
           loop j
@@ -390,6 +407,20 @@ let highlight_diff buf s =
     if idx < last_idx then Buffer.add_char buf '\n')
 ;;
 
+let next_non_ws_is_colon s ~pos =
+  let len = String.length s in
+  let rec loop i =
+    if i >= len
+    then false
+    else (
+      match s.[i] with
+      | ' ' | '\t' | '\n' | '\r' -> loop (i + 1)
+      | ':' -> true
+      | _ -> false)
+  in
+  loop pos
+;;
+
 let highlight_json buf s =
   let len = String.length s in
   let rec loop i =
@@ -399,8 +430,7 @@ let highlight_json buf s =
     then (
       let j = scan_quoted s ~pos:i ~quote:'"' in
       let token = String.sub s ~pos:i ~len:(j - i) in
-      let rest_trimmed = String.lstrip (String.drop_prefix s j) in
-      if String.is_prefix rest_trimmed ~prefix:":"
+      if next_non_ws_is_colon s ~pos:j
       then add_span buf "tok-key" token
       else add_span buf "tok-str" token;
       loop j)

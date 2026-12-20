@@ -106,11 +106,16 @@ let today_local () =
 let parse_tags_flag = function
   | None -> Ok []
   | Some raw ->
-    raw
-    |> String.split ~on:','
-    |> List.filter ~f:(fun s -> not (String.is_empty (String.strip s)))
-    |> List.map ~f:Bitz.Tag.of_string
-    |> Or_error.combine_errors
+    if String.is_empty (String.strip raw)
+    then Or_error.error_string "-tags must not be empty"
+    else
+      raw
+      |> String.split ~on:','
+      |> List.mapi ~f:(fun idx part ->
+        Bitz.Tag.of_string part
+        |> Or_error.tag_s
+             ~tag:[%message "invalid tag in -tags" (idx : int) (part : string)])
+      |> Or_error.combine_errors
 ;;
 
 let write_new_file_exclusive ~path ~contents =
@@ -162,7 +167,7 @@ let new_command =
          let%bind () =
            if String.is_empty trimmed_title
            then Or_error.error_string "post title must not be empty"
-           else Bitz.Frontmatter.validate_xml_utf8 ~field:"title" trimmed_title
+           else Bitz.Frontmatter.validate_yaml_text ~field:"title" trimmed_title
          in
          let%bind slug =
            match slug_override with
@@ -172,10 +177,10 @@ let new_command =
          and date =
            match date_override with
            | None -> Ok (today_local ())
-           | Some raw ->
-             Or_error.try_with (fun () -> Date.of_string (String.strip raw))
-             |> Or_error.tag_s
-                  ~tag:[%message "invalid -date (expected YYYY-MM-DD)" (raw : string)]
+           | Some raw -> Bitz.Frontmatter.parse_iso_date ~field:"-date" raw
+         in
+         let%bind contents =
+           Bitz.Scaffold.render_draft_post ~title:trimmed_title ~date ~tags
          in
          let blog_dir =
            Filename.concat (Path_safety.strip_trailing_slashes content_dir) "blog"
@@ -191,9 +196,6 @@ let new_command =
                [%message "blog content directory does not exist" (blog_dir : string)]
          in
          let file_path = Filename.concat blog_dir (Bitz.Slug.to_string slug ^ ".md") in
-         let contents =
-           Bitz.Scaffold.render_draft_post ~title:trimmed_title ~date ~tags
-         in
          let%map () = write_new_file_exclusive ~path:file_path ~contents in
          file_path
        in

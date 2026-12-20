@@ -7,5 +7,10 @@ open! Core
 val suggest_slug : string -> Slug.t Or_error.t
 
 (** Renders a new Markdown draft post with [draft: true], [external: false], safely
-    quoted YAML title, ISO publication date, and optional tags. *)
-val render_draft_post : title:string -> date:Date.t -> tags:Tag.t list -> string
+    YAML-escaped title and double-quoted tags, and validates that the generated document
+    parses cleanly before returning. *)
+val render_draft_post
+  :  title:string
+  -> date:Date.t
+  -> tags:Tag.t list
+  -> string Or_error.t

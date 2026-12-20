@@ -1,10 +1,22 @@
 open! Core
 
-(** YAML frontmatter splitting and typed field extraction. *)
+(** YAML frontmatter splitting, shared single-document YAML parsing, and typed field
+    extraction. *)
 
 (** Validates that [s] is well-formed UTF-8 containing only XML 1.0 legal Unicode scalar
     values (rejecting NUL, C0 controls other than tab/LF/CR, [U+FFFE], and [U+FFFF]). *)
 val validate_xml_utf8 : field:string -> string -> unit Or_error.t
+
+(** Validates that [s] is XML 1.0 valid UTF-8 and also excludes YAML-restricted control
+    characters ([0x7F] DEL and C1 controls [U+0080..U+009F]). *)
+val validate_yaml_text : field:string -> string -> unit Or_error.t
+
+(** Strict [YYYY-MM-DD] calendar date parser shared between frontmatter and CLI flags. *)
+val parse_iso_date : field:string -> string -> Date.t Or_error.t
+
+(** Parses a YAML snippet requiring at most one document, no aliases, and no [<<] merge
+    keys. Shared between frontmatter and custom YAML blocks. *)
+val parse_single_yaml_value : string -> Yaml.value Or_error.t
 
 module Fields : sig
   type t

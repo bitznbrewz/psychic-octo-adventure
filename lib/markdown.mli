@@ -1,10 +1,10 @@
 open! Core
 
-(** Parsed, analyzed Markdown document backed by Cmarkit.
+(** Parsed, analyzed, and pre-rendered Markdown document backed by Cmarkit.
 
-    Parses once to extract deduplicated heading identifiers, internal link/image
-    references with translated source line numbers, validated custom fenced blocks
-    ([print-spec], [vlan-table], [callout]), and highlighted code blocks. *)
+    Performs a single pass over rendered blocks (main document, nested callouts, and
+    referenced footnotes) so [heading_ids] is guaranteed to match the exact [id="..."]
+    attributes emitted in [to_html_string]. *)
 
 type link_ref =
   { target : string
@@ -15,8 +15,11 @@ type link_ref =
 
 type t
 
-(** Parses Markdown with CommonMark + GFM extensions, deduplicates heading IDs, extracts
-    link/image references, and validates custom fenced blocks. *)
+(** Analyzes and renders Markdown, always returning the analyzed document alongside any
+    custom-block diagnostics so downstream link checking can still run on valid links. *)
+val analyze : ?path:Rel_path.t -> body_start_line:int -> string -> t * Diagnostic.t list
+
+(** Convenience parser returning [Error] if any custom-block diagnostics were found. *)
 val parse
   :  ?path:Rel_path.t
   -> body_start_line:int
@@ -26,11 +29,11 @@ val parse
 (** Convenience parser returning [Or_error.t]. *)
 val of_string : string -> t Or_error.t
 
-(** All unique heading IDs rendered in this document (for [#fragment] validation). *)
+(** Exact set of heading IDs rendered in this document (for [#fragment] validation). *)
 val heading_ids : t -> String.Set.t
 
-(** All link and image targets extracted from this document, in source order. *)
+(** All link, image, and non-email autolink targets extracted from rendered blocks. *)
 val links : t -> link_ref list
 
-(** Renders the document to safe HTML with syntax highlighting and custom blocks. *)
+(** Returns the pre-rendered safe HTML with syntax highlighting and custom blocks. *)
 val to_html_string : t -> string

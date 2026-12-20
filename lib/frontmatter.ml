@@ -9,7 +9,9 @@ let is_xml_1_0_scalar code =
   || (code >= 0x10000 && code <= 0x10FFFF)
 ;;
 
-let validate_xml_utf8 ~field s =
+let is_yaml_control code = code = 0x7F || (code >= 0x80 && code <= 0x9F)
+
+let validate_utf8_with ~reject_yaml_controls ~field s =
   let len = String.length s in
   let rec loop pos =
     if pos >= len
@@ -29,9 +31,83 @@ let validate_xml_utf8 ~field s =
               "text contains XML-incompatible Unicode scalar"
                 (field : string)
                 ~codepoint:(sprintf "U+%04X" code)]
+        else if reject_yaml_controls && is_yaml_control code
+        then
+          Or_error.error_s
+            [%message
+              "text contains YAML-restricted control character"
+                (field : string)
+                ~codepoint:(sprintf "U+%04X" code)]
         else loop (pos + Stdlib.Uchar.utf_decode_length dec)))
   in
   loop 0
+;;
+
+let validate_xml_utf8 ~field s = validate_utf8_with ~reject_yaml_controls:false ~field s
+let validate_yaml_text ~field s = validate_utf8_with ~reject_yaml_controls:true ~field s
+
+let parse_iso_date ~field raw =
+  let trimmed = String.strip raw in
+  let is_yyyy_mm_dd =
+    String.length trimmed = 10
+    && Char.equal trimmed.[4] '-'
+    && Char.equal trimmed.[7] '-'
+    && String.for_alli trimmed ~f:(fun i c -> i = 4 || i = 7 || Char.is_digit c)
+  in
+  if not is_yyyy_mm_dd
+  then
+    Or_error.error_s
+      [%message "date must be in YYYY-MM-DD format" (field : string) (trimmed : string)]
+  else (
+    match Date.of_string trimmed with
+    | date -> Ok date
+    | exception _ ->
+      Or_error.error_s
+        [%message "invalid calendar date" (field : string) (trimmed : string)])
+;;
+
+let verify_single_yaml_document yaml_block =
+  match Yaml.Stream.parser yaml_block with
+  | Error (`Msg msg) -> Or_error.error_s [%message "failed to parse YAML" (msg : string)]
+  | Ok parser ->
+    let rec consume docs =
+      match Yaml.Stream.do_parse parser with
+      | Error (`Msg msg) ->
+        Or_error.error_s [%message "failed to parse YAML" (msg : string)]
+      | Ok (Yaml.Stream.Event.Stream_end, _) ->
+        if docs > 1
+        then
+          Or_error.error_s
+            [%message "YAML must contain at most one document" (docs : int)]
+        else Ok ()
+      | Ok (Yaml.Stream.Event.Document_start _, _) -> consume (docs + 1)
+      | Ok (Yaml.Stream.Event.Alias { anchor }, _) ->
+        Or_error.error_s [%message "YAML aliases are not supported" (anchor : string)]
+      | Ok (Yaml.Stream.Event.Nothing, _) -> Ok ()
+      | Ok (_, _) -> consume docs
+    in
+    consume 0
+;;
+
+let rec check_no_merge_keys = function
+  | `O pairs ->
+    List.fold_result pairs ~init:() ~f:(fun () (key, value) ->
+      if String.equal key "<<"
+      then Or_error.error_string "YAML merge key ('<<') is not supported"
+      else check_no_merge_keys value)
+  | `A items ->
+    List.fold_result items ~init:() ~f:(fun () item -> check_no_merge_keys item)
+  | `Null | `Bool _ | `Float _ | `String _ -> Ok ()
+;;
+
+let parse_single_yaml_value yaml_block =
+  let open Or_error.Let_syntax in
+  let%bind () = verify_single_yaml_document yaml_block in
+  match Yaml.of_string yaml_block with
+  | Error (`Msg msg) -> Or_error.error_s [%message "failed to parse YAML" (msg : string)]
+  | Ok value ->
+    let%map () = check_no_merge_keys value in
+    value
 ;;
 
 module Fields = struct
@@ -124,32 +200,11 @@ module Fields = struct
     | Some other -> type_error ~key ~expected:"bool" other
   ;;
 
-  let parse_iso_date ~key raw =
-    let trimmed = String.strip raw in
-    let is_yyyy_mm_dd =
-      String.length trimmed = 10
-      && Char.equal trimmed.[4] '-'
-      && Char.equal trimmed.[7] '-'
-      && String.for_alli trimmed ~f:(fun i c -> i = 4 || i = 7 || Char.is_digit c)
-    in
-    if not is_yyyy_mm_dd
-    then
-      Or_error.error_s
-        [%message
-          "frontmatter date must be in YYYY-MM-DD format"
-            (key : string)
-            (trimmed : string)]
-    else
-      Or_error.try_with (fun () -> Date.of_string trimmed)
-      |> Or_error.tag_s
-           ~tag:[%message "invalid calendar date" (key : string) (trimmed : string)]
-  ;;
-
   let required_date t key =
     match find t key with
     | None | Some `Null ->
       Or_error.error_s [%message "missing required frontmatter field" (key : string)]
-    | Some (`String s) -> parse_iso_date ~key s
+    | Some (`String s) -> parse_iso_date ~field:key s
     | Some other -> type_error ~key ~expected:"YYYY-MM-DD date" other
   ;;
 
@@ -190,9 +245,9 @@ type split =
 
 let normalize_newlines s = String.substr_replace_all s ~pattern:"\r\n" ~with_:"\n"
 
-(** Recognizes a [---] frontmatter delimiter strictly at column 0, allowing only optional
-    trailing spaces or tabs so indented [---] lines inside YAML block scalars cannot close
-    frontmatter early. *)
+(* Recognizes a [---] frontmatter delimiter strictly at column 0, allowing only optional
+   trailing spaces or tabs so indented [---] lines inside YAML block scalars cannot close
+   frontmatter early. *)
 let is_column_zero_delimiter line =
   String.is_prefix line ~prefix:"---"
   && String.for_all (String.drop_prefix line 3) ~f:(fun c ->
@@ -219,48 +274,17 @@ let split_frontmatter raw =
       "document must begin with a column-zero '---' YAML frontmatter delimiter"
 ;;
 
-let verify_single_yaml_document yaml_block =
-  match Yaml.Stream.parser yaml_block with
-  | Error (`Msg msg) ->
-    Or_error.error_s [%message "failed to parse YAML frontmatter" (msg : string)]
-  | Ok parser ->
-    let rec consume docs =
-      match Yaml.Stream.do_parse parser with
-      | Error (`Msg msg) ->
-        Or_error.error_s [%message "failed to parse YAML frontmatter" (msg : string)]
-      | Ok (Yaml.Stream.Event.Stream_end, _) ->
-        if docs > 1
-        then
-          Or_error.error_s
-            [%message "YAML frontmatter must contain at most one document" (docs : int)]
-        else Ok ()
-      | Ok (Yaml.Stream.Event.Document_start _, _) -> consume (docs + 1)
-      | Ok (Yaml.Stream.Event.Alias { anchor }, _) ->
-        Or_error.error_s
-          [%message "YAML aliases are not supported in frontmatter" (anchor : string)]
-      | Ok (Yaml.Stream.Event.Nothing, _) -> Ok ()
-      | Ok (_, _) -> consume docs
-    in
-    consume 0
-;;
-
 let parse_yaml_mapping yaml_block =
   let open Or_error.Let_syntax in
-  let%bind () = verify_single_yaml_document yaml_block in
-  match Yaml.of_string yaml_block with
-  | Error (`Msg msg) ->
-    Or_error.error_s [%message "failed to parse YAML frontmatter" (msg : string)]
-  | Ok (`O pairs) ->
+  match%bind parse_single_yaml_value yaml_block with
+  | `O pairs ->
     List.fold_result pairs ~init:String.Map.empty ~f:(fun acc (key, value) ->
-      if String.equal key "<<"
-      then Or_error.error_string "YAML merge key ('<<') is not supported in frontmatter"
-      else (
-        match Map.add acc ~key ~data:value with
-        | `Ok map -> Ok map
-        | `Duplicate ->
-          Or_error.error_s [%message "duplicate key in YAML frontmatter" (key : string)]))
-  | Ok `Null -> Ok String.Map.empty
-  | Ok _ -> Or_error.error_string "YAML frontmatter must be a key-value mapping"
+      match Map.add acc ~key ~data:value with
+      | `Ok map -> Ok map
+      | `Duplicate ->
+        Or_error.error_s [%message "duplicate key in YAML frontmatter" (key : string)])
+  | `Null -> Ok String.Map.empty
+  | _ -> Or_error.error_string "YAML frontmatter must be a key-value mapping"
 ;;
 
 let parse raw =

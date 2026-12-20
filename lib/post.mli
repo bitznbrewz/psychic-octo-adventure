@@ -29,6 +29,17 @@ type t =
   ; content : content
   }
 
+(** Partial analysis outcome retaining slug, draft visibility, and (when metadata is valid)
+    the analyzed post even when custom Markdown blocks emit diagnostics. *)
+type analyzed =
+  { source_path : Rel_path.t
+  ; slug : Slug.t option
+  ; draft : bool option
+  ; post : t option
+  ; diagnostics : Diagnostic.t list
+  }
+
+val analyze_source : Source.t -> analyzed
 val of_source : Source.t -> t Or_error.t
 val of_source_diagnostics : Source.t -> (t, Diagnostic.t list) Result.t
 val slug : t -> Slug.t

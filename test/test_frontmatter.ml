@@ -86,18 +86,7 @@ Body
     {|
     (Error (
       ("invalid blog post" (path "content/blog/Bad Slug.md"))
-      ("slug contains invalid characters (allowed: lowercase a-z, 0-9, '-', '_')"
-       (raw "Bad Slug"))
-      ("missing required frontmatter field" (key title))
-      (("invalid calendar date"
-         (key     date)
-         (trimmed 2026-02-30))
-       (Invalid_argument
-        "Date.of_string (2026-02-30): (Invalid_argument\n  \"Date.create_exn ~y:2026 ~m:Feb ~d:30 error: 28 day month violation\")"))
-      ("frontmatter field has unexpected type"
-        (key         draft)
-        (expected    bool)
-        (actual_kind string))))
+      "content/blog/Bad Slug.md [date]: (\"invalid calendar date\" (field date) (trimmed 2026-02-30))\ncontent/blog/Bad Slug.md [draft]: (\"frontmatter field has unexpected type\" (key draft) (expected bool)\n (actual_kind string))\ncontent/blog/Bad Slug.md [slug]: (\"slug contains invalid characters (allowed: lowercase a-z, 0-9, '-', '_')\"\n (raw \"Bad Slug\"))\ncontent/blog/Bad Slug.md [title]: (\"missing required frontmatter field\" (key title))"))
     |}]
 ;;
 
@@ -159,9 +148,7 @@ Body
     {|
     (Error (
       ("invalid blog post" (path content/blog/multi_doc.md))
-      ("failed to parse YAML frontmatter" (
-        msg
-        "error calling parser: did not find expected <document start> character 0 position 0 returned: 0"))))
+      "content/blog/multi_doc.md [frontmatter]: (\"failed to parse YAML\"\n (msg\n  \"error calling parser: did not find expected <document start> character 0 position 0 returned: 0\"))"))
     |}]
 ;;
 
@@ -197,16 +184,10 @@ Body
     {|
     (Error (
       ("invalid blog post" (path content/blog/null_draft.md))
-      ("frontmatter field has unexpected type"
-        (key         draft)
-        (expected    bool)
-        (actual_kind null))))
+      "content/blog/null_draft.md [draft]: (\"frontmatter field has unexpected type\" (key draft) (expected bool)\n (actual_kind null))"))
     (Error (
       ("invalid blog post" (path content/blog/explicit_null_draft.md))
-      ("frontmatter field has unexpected type"
-        (key         draft)
-        (expected    bool)
-        (actual_kind null))))
+      "content/blog/explicit_null_draft.md [draft]: (\"frontmatter field has unexpected type\" (key draft) (expected bool)\n (actual_kind null))"))
     |}]
 ;;
 
@@ -335,9 +316,7 @@ let%expect_test "XML-incompatible Unicode scalars are rejected in metadata" =
     {|
     (Error (
       ("invalid blog post" (path content/blog/bad_unicode.md))
-      ("text contains XML-incompatible Unicode scalar"
-       (field     title)
-       (codepoint U+FFFE))))
+      "content/blog/bad_unicode.md [title]: (\"text contains XML-incompatible Unicode scalar\" (field title)\n (codepoint U+FFFE))"))
     |}]
 ;;
 
@@ -359,6 +338,6 @@ Secret
     {|
     (Error (
       ("invalid blog post" (path content/blog/merge_draft.md))
-      "YAML merge key ('<<') is not supported in frontmatter"))
+      "content/blog/merge_draft.md [frontmatter]: YAML merge key ('<<') is not supported"))
     |}]
 ;;

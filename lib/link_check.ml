@@ -1,9 +1,77 @@
 open! Core
 
-let is_external_scheme target =
+let image_extensions =
+  String.Set.of_list [ ".png"; ".jpg"; ".jpeg"; ".gif"; ".webp"; ".svg"; ".avif"; ".ico" ]
+;;
+
+let has_image_extension rel_path =
+  let s = Rel_path.to_string rel_path in
+  match String.rsplit2 s ~on:'.' with
+  | Some (_, ext) -> Set.mem image_extensions ("." ^ String.lowercase ext)
+  | None -> false
+;;
+
+let is_scheme_char c =
+  Char.is_alphanum c || Char.equal c '+' || Char.equal c '-' || Char.equal c '.'
+;;
+
+let extract_scheme target =
+  let stop =
+    String.lfindi target ~f:(fun _ c ->
+      Char.equal c ':' || Char.equal c '/' || Char.equal c '?' || Char.equal c '#')
+  in
+  match stop with
+  | Some idx when idx > 0 && Char.equal target.[idx] ':' ->
+    let scheme = String.prefix target idx in
+    if Char.is_alpha scheme.[0] && String.for_all scheme ~f:is_scheme_char
+    then Some (String.lowercase scheme)
+    else None
+  | _ -> None
+;;
+
+let is_safe_data_image_uri target =
   let lower = String.lowercase target in
-  List.exists [ "http://"; "https://"; "mailto:"; "tel:"; "data:" ] ~f:(fun prefix ->
-    String.is_prefix lower ~prefix)
+  List.exists
+    [ "data:image/gif"; "data:image/png"; "data:image/jpeg"; "data:image/webp" ]
+    ~f:(fun prefix ->
+      String.is_prefix lower ~prefix
+      &&
+      let rest = String.drop_prefix lower (String.length prefix) in
+      String.is_prefix rest ~prefix:";" || String.is_prefix rest ~prefix:",")
+;;
+
+type scheme_classification =
+  | Allowed_external
+  | Unsafe_scheme of string
+  | Internal_relative
+
+let classify_target target =
+  if String.is_prefix target ~prefix:"//"
+  then Allowed_external
+  else (
+    match extract_scheme target with
+    | None -> Internal_relative
+    | Some ("http" | "https" | "mailto" | "tel") -> Allowed_external
+    | Some "data" ->
+      if is_safe_data_image_uri target
+      then Allowed_external
+      else Unsafe_scheme "data (only data:image/{gif,png,jpeg,webp} allowed)"
+    | Some other -> Unsafe_scheme other)
+;;
+
+let validate_pct_encoding s =
+  let len = String.length s in
+  let rec loop i =
+    if i >= len
+    then Ok ()
+    else if Char.equal s.[i] '%'
+    then
+      if i + 2 < len && Char.is_hex_digit s.[i + 1] && Char.is_hex_digit s.[i + 2]
+      then loop (i + 3)
+      else Or_error.error_s [%message "malformed percent-encoding in URI" (s : string)]
+    else loop (i + 1)
+  in
+  loop 0
 ;;
 
 let split_fragment target =
@@ -18,110 +86,174 @@ let strip_query path =
   | None -> path
 ;;
 
-let resolve_internal_path ~current_slug raw_path =
+let decode_path_segments raw_resolved_path =
+  let open Or_error.Let_syntax in
+  let%bind () = validate_pct_encoding raw_resolved_path in
+  let has_trailing_slash =
+    String.length raw_resolved_path > 1 && String.is_suffix raw_resolved_path ~suffix:"/"
+  in
+  let raw_segments =
+    raw_resolved_path |> String.split ~on:'/' |> List.filter ~f:(Fn.non String.is_empty)
+  in
+  let%map decoded =
+    List.map raw_segments ~f:(fun seg ->
+      let dec = Uri.pct_decode seg in
+      if
+        String.is_empty dec
+        || String.equal dec "."
+        || String.equal dec ".."
+        || String.exists dec ~f:(fun c ->
+          Char.equal c '/' || Char.equal c '\\' || Char.equal c '\000')
+      then
+        Or_error.error_s
+          [%message "decoded path segment is unsafe or invalid" (seg : string)]
+      else Ok dec)
+    |> Or_error.combine_errors
+  in
+  decoded, has_trailing_slash
+;;
+
+let candidate_rel_paths ~current_slug raw_path =
+  let open Or_error.Let_syntax in
   let cleaned = strip_query raw_path in
-  if String.is_empty cleaned
-  then sprintf "/blog/%s/" (Slug.to_string current_slug)
-  else if Char.equal cleaned.[0] '/'
-  then cleaned
-  else (
-    let base =
-      Uri.of_string (sprintf "https://bitz.local/blog/%s/" (Slug.to_string current_slug))
-    in
-    let resolved = Uri.resolve "" base (Uri.of_string cleaned) in
-    Uri.path resolved)
-;;
-
-let candidate_rel_paths url_path =
-  let trimmed = String.strip url_path |> String.lstrip ~drop:(Char.equal '/') in
-  let no_trailing = String.rstrip trimmed ~drop:(Char.equal '/') in
-  let candidates =
-    if String.is_empty no_trailing
-    then [ "index.html" ]
-    else if String.is_suffix trimmed ~suffix:"/"
-    then [ no_trailing ^ "/index.html" ]
-    else [ no_trailing; no_trailing ^ "/index.html" ]
+  let%bind () = validate_pct_encoding cleaned in
+  let base =
+    Uri.of_string (sprintf "https://bitz.local/blog/%s/" (Slug.to_string current_slug))
   in
-  List.filter_map candidates ~f:(fun s -> Rel_path.of_string s |> Or_error.ok)
-;;
-
-let target_article_slug url_path =
-  let trimmed =
-    url_path
-    |> String.lstrip ~drop:(Char.equal '/')
-    |> String.rstrip ~drop:(Char.equal '/')
+  let resolved_path = Uri.resolve "" base (Uri.of_string cleaned) |> Uri.path in
+  let%bind decoded_segments, has_trailing_slash = decode_path_segments resolved_path in
+  let candidate_segment_lists =
+    match decoded_segments with
+    | [] -> [ [ "index.html" ] ]
+    | segs when has_trailing_slash -> [ segs @ [ "index.html" ] ]
+    | segs -> [ segs; segs @ [ "index.html" ] ]
   in
-  match String.split trimmed ~on:'/' with
-  | [ "blog"; slug_raw ] -> Slug.of_string slug_raw |> Or_error.ok
-  | _ -> None
+  Ok
+    (List.filter_map candidate_segment_lists ~f:(fun segs ->
+       Rel_path.of_segments segs |> Or_error.ok))
 ;;
 
-let check_article ~site ~output_paths (meta : Post.metadata) (article : Post.article) =
+let check_article
+      ~generated_paths
+      ~asset_paths
+      ~article_headings
+      ~ignored_paths
+      (meta : Post.metadata)
+      (article : Post.article)
+  =
   let diags = ref [] in
   let add ?line ~field msg =
     diags := Diagnostic.create ~path:meta.source_path ?line ~field msg :: !diags
   in
-  (* Check optional ogImagePath exists in output assets *)
+  (* Validate ogImagePath points to a real copied image asset (never generated HTML) *)
   Option.iter article.og_image ~f:(fun img_path ->
-    if not (Set.mem output_paths img_path)
+    if not (Set.mem asset_paths img_path)
     then
       add
         ~field:"ogImagePath"
-        (sprintf "referenced OG image '/%s' does not exist" (Rel_path.to_string img_path)));
-  (* Check every link and image reference in the article body *)
+        (sprintf
+           "referenced OG image '/%s' does not exist in static assets"
+           (Rel_path.to_string img_path))
+    else if not (has_image_extension img_path)
+    then
+      add
+        ~field:"ogImagePath"
+        (sprintf
+           "referenced OG image '/%s' does not have a supported image extension"
+           (Rel_path.to_string img_path)));
+  (* Validate every link, image, and autolink reference *)
   List.iter (Markdown.links article.body) ~f:(fun { target; line; is_image } ->
     let field = if is_image then "image" else "link" in
     let trimmed = String.strip target in
     if String.is_empty trimmed
     then add ~line ~field "empty link destination"
-    else if is_external_scheme trimmed
-    then ()
     else (
-      let raw_path, frag_opt = split_fragment trimmed in
-      if String.is_empty raw_path
-      then (
-        match frag_opt with
-        | None | Some "" -> add ~line ~field "empty fragment '#'"
-        | Some frag ->
-          if not (Set.mem (Markdown.heading_ids article.body) frag)
-          then
-            add
-              ~line
-              ~field
-              (sprintf "unknown heading fragment '#%s' in current article" frag))
-      else (
-        let resolved_path = resolve_internal_path ~current_slug:meta.slug raw_path in
-        let candidates = candidate_rel_paths resolved_path in
-        let exists = List.exists candidates ~f:(Set.mem output_paths) in
-        if not exists
-        then add ~line ~field (sprintf "unknown internal destination %S" trimmed)
-        else (
+      match classify_target trimmed with
+      | Allowed_external -> ()
+      | Unsafe_scheme scheme ->
+        add
+          ~line
+          ~field
+          (sprintf "unsafe or unsupported URI scheme '%s' in %S" scheme trimmed)
+      | Internal_relative ->
+        let raw_path, frag_opt = split_fragment trimmed in
+        let decoded_frag_res =
           match frag_opt with
-          | None -> ()
-          | Some "" ->
-            add ~line ~field (sprintf "empty fragment in destination %S" trimmed)
+          | None -> Ok None
+          | Some "" -> Error "empty fragment"
           | Some frag ->
-            (match target_article_slug resolved_path with
-             | None -> ()
-             | Some target_slug ->
-               (match Site.find_article site target_slug with
-                | None -> ()
-                | Some (_, target_article) ->
-                  if not (Set.mem (Markdown.heading_ids target_article.body) frag)
-                  then
-                    add
-                      ~line
-                      ~field
-                      (sprintf
-                         "unknown heading fragment '#%s' in article '/blog/%s/'"
-                         frag
-                         (Slug.to_string target_slug))))))));
+            (match validate_pct_encoding frag with
+             | Error _ -> Error "malformed percent-encoding in fragment"
+             | Ok () -> Ok (Some (Uri.pct_decode frag)))
+        in
+        if String.is_empty raw_path
+        then (
+          match decoded_frag_res with
+          | Error msg -> add ~line ~field (sprintf "%s in %S" msg trimmed)
+          | Ok None -> add ~line ~field "empty link destination"
+          | Ok (Some frag) ->
+            if not (Set.mem (Markdown.heading_ids article.body) frag)
+            then
+              add
+                ~line
+                ~field
+                (sprintf "unknown heading fragment '#%s' in current article" frag))
+        else (
+          match candidate_rel_paths ~current_slug:meta.slug raw_path with
+          | Error err -> add ~line ~field (Error.to_string_hum err)
+          | Ok candidates ->
+            if is_image
+            then (
+              match List.find candidates ~f:(Set.mem asset_paths) with
+              | None ->
+                add ~line ~field (sprintf "unknown internal image asset %S" trimmed)
+              | Some matched_asset ->
+                if not (has_image_extension matched_asset)
+                then
+                  add
+                    ~line
+                    ~field
+                    (sprintf
+                       "image destination %S does not reference an image asset"
+                       trimmed))
+            else (
+              let matched_generated = List.find candidates ~f:(Set.mem generated_paths) in
+              let matched_asset = List.find candidates ~f:(Set.mem asset_paths) in
+              let matched_ignored = List.exists candidates ~f:(Set.mem ignored_paths) in
+              match matched_generated, matched_asset with
+              | Some matched_path, _ ->
+                (match decoded_frag_res with
+                 | Error msg -> add ~line ~field (sprintf "%s in %S" msg trimmed)
+                 | Ok None -> ()
+                 | Ok (Some frag) ->
+                   (match Map.find article_headings matched_path with
+                    | None -> ()
+                    | Some headings ->
+                      if not (Set.mem headings frag)
+                      then
+                        add
+                          ~line
+                          ~field
+                          (sprintf
+                             "unknown heading fragment '#%s' in destination %S"
+                             frag
+                             trimmed)))
+              | None, Some _ -> ()
+              | None, None ->
+                if not matched_ignored
+                then add ~line ~field (sprintf "unknown internal destination %S" trimmed)))));
   List.rev !diags
 ;;
 
-let check ~site ~output_paths =
-  Site.articles site
+let check ~articles ~generated_paths ~asset_paths ~article_headings ~ignored_paths =
+  articles
   |> List.concat_map ~f:(fun (meta, article) ->
-    check_article ~site ~output_paths meta article)
+    check_article
+      ~generated_paths
+      ~asset_paths
+      ~article_headings
+      ~ignored_paths
+      meta
+      article)
   |> Diagnostic.sort
 ;;

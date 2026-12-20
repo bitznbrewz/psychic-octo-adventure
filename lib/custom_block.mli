@@ -10,11 +10,11 @@ module Print_spec : sig
   type t =
     { printer : string
     ; material : string
-    ; nozzle_mm : string
-    ; layer_height_mm : string
-    ; infill_percent : string
+    ; nozzle_mm : float
+    ; layer_height_mm : float
+    ; infill_percent : float
     ; print_time : string option
-    ; filament_g : string option
+    ; filament_g : float option
     ; notes : string option
     }
   [@@deriving sexp_of]

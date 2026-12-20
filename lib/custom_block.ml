@@ -12,53 +12,90 @@ let escape_html s =
   Buffer.contents buf
 ;;
 
-let scalar_to_string = function
-  | `String s ->
-    let trimmed = String.strip s in
-    if String.is_empty trimmed then None else Some trimmed
-  | `Float f ->
-    let s = if Float.is_integer f then sprintf "%.0f" f else sprintf "%g" f in
-    Some s
-  | `Bool b -> Some (Bool.to_string b)
-  | `Null | `A _ | `O _ -> None
-;;
+let format_number f = if Float.is_integer f then sprintf "%.0f" f else sprintf "%g" f
 
 let parse_yaml_mapping raw =
-  match Yaml.of_string raw with
-  | Error (`Msg msg) -> Or_error.error_s [%message "invalid YAML block" (msg : string)]
-  | Ok (`O pairs) ->
+  let open Or_error.Let_syntax in
+  match%bind Frontmatter.parse_single_yaml_value raw with
+  | `O pairs ->
     List.fold_result pairs ~init:String.Map.empty ~f:(fun acc (k, v) ->
       match Map.add acc ~key:k ~data:v with
       | `Ok m -> Ok m
       | `Duplicate ->
         Or_error.error_s [%message "duplicate key in block" ~key:(k : string)])
-  | Ok _ -> Or_error.error_string "expected YAML key-value mapping"
+  | _ -> Or_error.error_string "expected YAML key-value mapping"
 ;;
 
-let req_scalar map key =
-  match Map.find map key |> Option.bind ~f:scalar_to_string with
-  | Some v -> Ok v
-  | None -> Or_error.error_s [%message "missing required field" (key : string)]
+let req_string map key =
+  match Map.find map key with
+  | Some (`String s) ->
+    let open Or_error.Let_syntax in
+    let trimmed = String.strip s in
+    if String.is_empty trimmed
+    then Or_error.error_s [%message "field must not be empty" (key : string)]
+    else (
+      let%map () = Frontmatter.validate_xml_utf8 ~field:key trimmed in
+      trimmed)
+  | None | Some `Null ->
+    Or_error.error_s [%message "missing required field" (key : string)]
+  | Some _ -> Or_error.error_s [%message "expected string value" (key : string)]
 ;;
 
-let opt_scalar map key =
+let opt_string map key =
   match Map.find map key with
   | None | Some `Null -> Ok None
-  | Some v ->
-    (match scalar_to_string v with
-     | Some s -> Ok (Some s)
-     | None -> Or_error.error_s [%message "expected scalar value" (key : string)])
+  | Some (`String s) ->
+    let open Or_error.Let_syntax in
+    let trimmed = String.strip s in
+    if String.is_empty trimmed
+    then Ok None
+    else (
+      let%map () = Frontmatter.validate_xml_utf8 ~field:key trimmed in
+      Some trimmed)
+  | Some _ -> Or_error.error_s [%message "expected string value" (key : string)]
+;;
+
+let req_positive_float map key =
+  match Map.find map key with
+  | Some (`Float f) when Float.is_finite f && Float.(f > 0.0) -> Ok f
+  | Some (`Float f) ->
+    Or_error.error_s
+      [%message "expected finite positive number" (key : string) (f : float)]
+  | None | Some `Null ->
+    Or_error.error_s [%message "missing required field" (key : string)]
+  | Some _ -> Or_error.error_s [%message "expected numeric value" (key : string)]
+;;
+
+let opt_positive_float map key =
+  match Map.find map key with
+  | None | Some `Null -> Ok None
+  | Some (`Float f) when Float.is_finite f && Float.(f > 0.0) -> Ok (Some f)
+  | Some (`Float f) ->
+    Or_error.error_s
+      [%message "expected finite positive number" (key : string) (f : float)]
+  | Some _ -> Or_error.error_s [%message "expected numeric value" (key : string)]
+;;
+
+let req_percentage map key =
+  match Map.find map key with
+  | Some (`Float f) when Float.is_finite f && Float.(f >= 0.0 && f <= 100.0) -> Ok f
+  | Some (`Float f) ->
+    Or_error.error_s
+      [%message "expected finite percentage in range 0..100" (key : string) (f : float)]
+  | None | Some `Null ->
+    Or_error.error_s [%message "missing required field" (key : string)]
+  | Some _ -> Or_error.error_s [%message "expected numeric value" (key : string)]
 ;;
 
 module Print_spec = struct
   type t =
     { printer : string
     ; material : string
-    ; nozzle_mm : string
-    ; layer_height_mm : string
-    ; infill_percent : string
+    ; nozzle_mm : float
+    ; layer_height_mm : float
+    ; infill_percent : float
     ; print_time : string option
-    ; filament_g : string option
+    ; filament_g : float option
     ; notes : string option
     }
   [@@deriving sexp_of]
@@ -68,14 +105,14 @@ module Print_spec = struct
     let%bind map =
       parse_yaml_mapping raw |> Or_error.tag ~tag:"invalid print-spec block"
     in
-    let%map printer = req_scalar map "printer"
-    and material = req_scalar map "material"
-    and nozzle_mm = req_scalar map "nozzle_mm"
-    and layer_height_mm = req_scalar map "layer_height_mm"
-    and infill_percent = req_scalar map "infill_percent"
-    and print_time = opt_scalar map "print_time"
-    and filament_g = opt_scalar map "filament_g"
-    and notes = opt_scalar map "notes" in
+    let%map printer = req_string map "printer"
+    and material = req_string map "material"
+    and nozzle_mm = req_positive_float map "nozzle_mm"
+    and layer_height_mm = req_positive_float map "layer_height_mm"
+    and infill_percent = req_percentage map "infill_percent"
+    and print_time = opt_string map "print_time"
+    and filament_g = opt_positive_float map "filament_g"
+    and notes = opt_string map "notes" in
     { printer
     ; material
     ; nozzle_mm
@@ -98,11 +135,12 @@ module Print_spec = struct
     let items =
       [ Some (render_item "Printer" t.printer)
       ; Some (render_item "Material" t.material)
-      ; Some (render_item "Nozzle" (t.nozzle_mm ^ " mm"))
-      ; Some (render_item "Layer height" (t.layer_height_mm ^ " mm"))
-      ; Some (render_item "Infill" (t.infill_percent ^ "%"))
+      ; Some (render_item "Nozzle" (format_number t.nozzle_mm ^ " mm"))
+      ; Some (render_item "Layer height" (format_number t.layer_height_mm ^ " mm"))
+      ; Some (render_item "Infill" (format_number t.infill_percent ^ "%"))
       ; Option.map t.print_time ~f:(render_item "Print time")
-      ; Option.map t.filament_g ~f:(fun g -> render_item "Filament" (g ^ " g"))
+      ; Option.map t.filament_g ~f:(fun g ->
+          render_item "Filament" (format_number g ^ " g"))
       ]
       |> List.filter_opt
       |> String.concat ~sep:""
@@ -133,6 +171,16 @@ module Vlan_table = struct
 
   type t = row list [@@deriving sexp_of]
 
+  let parse_vlan_id ~idx = function
+    | Some (`Float f) ->
+      if Float.is_finite f && Float.is_integer f && Float.(f >= 1.0 && f <= 4094.0)
+      then Ok (Float.to_int f)
+      else
+        Or_error.error_s
+          [%message "VLAN id must be an integer in range 1..4094" (idx : int) (f : float)]
+    | _ -> Or_error.error_s [%message "missing or invalid integer VLAN id" (idx : int)]
+  ;;
+
   let parse_row idx = function
     | `O pairs ->
       let open Or_error.Let_syntax in
@@ -142,34 +190,28 @@ module Vlan_table = struct
           | `Ok m -> Ok m
           | `Duplicate ->
             Or_error.error_s
-              [%message "duplicate key in VLAN row" (idx : int) (k : string)])
+              [%message "duplicate key in VLAN row" (idx : int) ~key:(k : string)])
       in
-      let%map id =
-        match Map.find map "id" with
-        | Some (`Float f) when Float.is_integer f ->
-          let n = Float.to_int f in
-          if n >= 1 && n <= 4094
-          then Ok n
-          else Or_error.error_s [%message "VLAN id must be 1..4094" (n : int)]
-        | _ ->
-          Or_error.error_s [%message "missing or invalid integer VLAN id" (idx : int)]
-      and name = req_scalar map "name"
-      and subnet = req_scalar map "subnet"
-      and gateway = opt_scalar map "gateway"
-      and purpose = opt_scalar map "purpose" in
+      let%map id = parse_vlan_id ~idx (Map.find map "id")
+      and name = req_string map "name"
+      and subnet = req_string map "subnet"
+      and gateway = opt_string map "gateway"
+      and purpose = opt_string map "purpose" in
       { id; name; subnet; gateway; purpose }
     | _ -> Or_error.error_s [%message "VLAN entry must be a YAML mapping" (idx : int)]
   ;;
 
   let parse raw =
-    match Yaml.of_string raw with
-    | Error (`Msg msg) ->
-      Or_error.error_s [%message "invalid YAML in vlan-table block" (msg : string)]
-    | Ok (`A items) ->
+    let open Or_error.Let_syntax in
+    match%bind
+      Frontmatter.parse_single_yaml_value raw
+      |> Or_error.tag ~tag:"invalid YAML in vlan-table block"
+    with
+    | `A items ->
       if List.is_empty items
       then Or_error.error_string "vlan-table block must contain at least one VLAN entry"
       else List.mapi items ~f:parse_row |> Or_error.combine_errors
-    | Ok _ -> Or_error.error_string "vlan-table block must be a YAML list of VLAN entries"
+    | _ -> Or_error.error_string "vlan-table block must be a YAML list of VLAN entries"
   ;;
 
   let render_html rows =

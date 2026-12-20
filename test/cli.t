@@ -167,13 +167,22 @@ Symlink input roots with trailing slash or /. are rejected:
 
 8. Scaffolding new draft posts with `bitz new` and checking broken links:
 
-  $ bitz new "Core One Setup" -tags 3d-printing,ubiquiti -date 2026-12-20
+  $ bitz new "Core One Setup" -tags 3d-printing,ubiquiti,123,true,null -date 2026-12-20
   Created content/blog/core-one-setup.md
   $ bitz new "Core One Setup" -date 2026-12-20 >/dev/null 2>&1; echo "dup_exit=$?"
   dup_exit=1
   $ bitz check
   Check passed (1 posts, 1 articles, 0 tags, 7 generated, 5 assets)
   $ rm content/blog/core-one-setup.md
+
+  $ bitz new "Bad Date" -date 20261220 >/dev/null 2>&1; echo "bad_date=$?"
+  bad_date=1
+  $ bitz new "Bad Date 2" -date 12/11/2025 >/dev/null 2>&1; echo "bad_date2=$?"
+  bad_date2=1
+  $ bitz new "Bad Tags" -tags "a,,b," >/dev/null 2>&1; echo "bad_tags=$?"
+  bad_tags=1
+  $ bitz new "Empty Tags" -tags "" >/dev/null 2>&1; echo "empty_tags=$?"
+  empty_tags=1
 
   $ cat > content/blog/broken_link.md <<'EOF'
   > ---

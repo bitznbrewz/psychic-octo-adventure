@@ -27,6 +27,14 @@ type t =
   ; content : content
   }
 
+type analyzed =
+  { source_path : Rel_path.t
+  ; slug : Slug.t option
+  ; draft : bool option
+  ; post : t option
+  ; diagnostics : Diagnostic.t list
+  }
+
 let parse_tags fields =
   let open Or_error.Let_syntax in
   let%bind raw_tags = Frontmatter.Fields.optional_string_list fields "tags" in
@@ -34,93 +42,154 @@ let parse_tags fields =
   List.dedup_and_sort parsed ~compare:Tag.compare
 ;;
 
-let of_source_diagnostics (source : Source.t) =
+let analyze_source (source : Source.t) =
   let diag ?field err = Diagnostic.of_error ~path:source.path ?field err in
+  let slug_res = Slug.of_string source.slug_raw in
+  let slug_opt = Or_error.ok slug_res in
   match Frontmatter.parse source.contents with
-  | Error err -> Error [ diag ~field:"frontmatter" err ]
+  | Error err ->
+    let diags =
+      (match slug_res with
+       | Ok _ -> []
+       | Error slug_err -> [ diag ~field:"slug" slug_err ])
+      @ [ diag ~field:"frontmatter" err ]
+    in
+    { source_path = source.path
+    ; slug = slug_opt
+    ; draft = None
+    ; post = None
+    ; diagnostics = Diagnostic.sort diags
+    }
   | Ok split ->
     let fields = split.fields in
-    let meta_and_external =
-      let open Or_error.Let_syntax in
-      let%map slug = Slug.of_string source.slug_raw
-      and title = Frontmatter.Fields.required_string fields "title"
-      and date = Frontmatter.Fields.required_date fields "date"
-      and draft = Frontmatter.Fields.optional_bool fields "draft" ~default:false
-      and featured = Frontmatter.Fields.optional_bool fields "featured" ~default:false
-      and tags = parse_tags fields
-      and is_external = Frontmatter.Fields.required_bool fields "external" in
-      { slug; source_path = source.path; title; date; draft; featured; tags }, is_external
+    let title_res = Frontmatter.Fields.required_string fields "title" in
+    let date_res = Frontmatter.Fields.required_date fields "date" in
+    let draft_res = Frontmatter.Fields.optional_bool fields "draft" ~default:false in
+    let featured_res =
+      Frontmatter.Fields.optional_bool fields "featured" ~default:false
     in
-    (match meta_and_external with
-     | Error err -> Error [ diag err ]
-     | Ok (metadata, true) ->
-       (match Frontmatter.Fields.required_url fields "url" with
-        | Ok url -> Ok { metadata; content = External url }
-        | Error err -> Error [ diag ~field:"url" err ])
-     | Ok (metadata, false) ->
-       let article_fields =
-         let open Or_error.Let_syntax in
-         let%map description = Frontmatter.Fields.optional_string fields "description"
-         and og_image = Frontmatter.Fields.optional_rel_path fields "ogImagePath"
-         and canonical_url = Frontmatter.Fields.optional_url fields "canonicalUrl" in
-         description, og_image, canonical_url
+    let tags_res = parse_tags fields in
+    let external_res = Frontmatter.Fields.required_bool fields "external" in
+    let collect_err field = function
+      | Ok _ -> None
+      | Error err -> Some (diag ~field err)
+    in
+    let base_diags =
+      List.filter_opt
+        [ collect_err "slug" slug_res
+        ; collect_err "title" title_res
+        ; collect_err "date" date_res
+        ; collect_err "draft" draft_res
+        ; collect_err "featured" featured_res
+        ; collect_err "tags" tags_res
+        ; collect_err "external" external_res
+        ]
+    in
+    let draft_opt = Or_error.ok draft_res in
+    (match external_res with
+     | Ok true ->
+       let url_res = Frontmatter.Fields.required_url fields "url" in
+       let url_diags = Option.to_list (collect_err "url" url_res) in
+       let diagnostics = Diagnostic.sort (base_diags @ url_diags) in
+       let post =
+         match
+           slug_res, title_res, date_res, draft_res, featured_res, tags_res, url_res
+         with
+         | Ok slug, Ok title, Ok date, Ok draft, Ok featured, Ok tags, Ok url ->
+           let metadata =
+             { slug; source_path = source.path; title; date; draft; featured; tags }
+           in
+           Some { metadata; content = External url }
+         | _ -> None
        in
-       let body_res =
-         Markdown.parse
+       { source_path = source.path
+       ; slug = slug_opt
+       ; draft = draft_opt
+       ; post
+       ; diagnostics
+       }
+     | Ok false ->
+       let desc_res = Frontmatter.Fields.optional_string fields "description" in
+       let og_res = Frontmatter.Fields.optional_rel_path fields "ogImagePath" in
+       let canon_res = Frontmatter.Fields.optional_url fields "canonicalUrl" in
+       let article_field_diags =
+         List.filter_opt
+           [ collect_err "description" desc_res
+           ; collect_err "ogImagePath" og_res
+           ; collect_err "canonicalUrl" canon_res
+           ]
+       in
+       let body, body_diags =
+         Markdown.analyze
            ~path:source.path
            ~body_start_line:split.body_start_line
            split.body
        in
-       (match article_fields, body_res with
-        | Ok (description, og_image, canonical_url), Ok body ->
-          Ok
-            { metadata; content = Article { body; description; og_image; canonical_url } }
-        | Error err, Ok _ -> Error [ diag err ]
-        | Ok _, Error diags -> Error diags
-        | Error err, Error diags -> Error (Diagnostic.sort (diag err :: diags))))
+       let diagnostics =
+         Diagnostic.sort (base_diags @ article_field_diags @ body_diags)
+       in
+       (* Retain the analyzed post even when body_diags is non-empty so link checking still
+          runs on valid links in the same article! *)
+       let post =
+         match
+           ( slug_res
+           , title_res
+           , date_res
+           , draft_res
+           , featured_res
+           , tags_res
+           , desc_res
+           , og_res
+           , canon_res )
+         with
+         | ( Ok slug
+           , Ok title
+           , Ok date
+           , Ok draft
+           , Ok featured
+           , Ok tags
+           , Ok description
+           , Ok og_image
+           , Ok canonical_url ) ->
+           let metadata =
+             { slug; source_path = source.path; title; date; draft; featured; tags }
+           in
+           Some
+             { metadata
+             ; content = Article { body; description; og_image; canonical_url }
+             }
+         | _ -> None
+       in
+       { source_path = source.path
+       ; slug = slug_opt
+       ; draft = draft_opt
+       ; post
+       ; diagnostics
+       }
+     | Error _ ->
+       { source_path = source.path
+       ; slug = slug_opt
+       ; draft = draft_opt
+       ; post = None
+       ; diagnostics = Diagnostic.sort base_diags
+       })
 ;;
 
-let of_source (source : Source.t) =
-  let open Or_error.Let_syntax in
-  let tag_source err =
-    Or_error.tag_s
-      err
-      ~tag:[%message "invalid blog post" ~path:(source.path : Rel_path.t)]
-  in
-  (let%bind split = Frontmatter.parse source.contents in
-   let fields = split.fields in
-   let%bind metadata =
-     let%map slug = Slug.of_string source.slug_raw
-     and title = Frontmatter.Fields.required_string fields "title"
-     and date = Frontmatter.Fields.required_date fields "date"
-     and draft = Frontmatter.Fields.optional_bool fields "draft" ~default:false
-     and featured = Frontmatter.Fields.optional_bool fields "featured" ~default:false
-     and tags = parse_tags fields in
-     { slug; source_path = source.path; title; date; draft; featured; tags }
-   and is_external = Frontmatter.Fields.required_bool fields "external" in
-   let%map content =
-     if is_external
-     then (
-       let%map url = Frontmatter.Fields.required_url fields "url" in
-       External url)
-     else (
-       let%map description = Frontmatter.Fields.optional_string fields "description"
-       and og_image = Frontmatter.Fields.optional_rel_path fields "ogImagePath"
-       and canonical_url = Frontmatter.Fields.optional_url fields "canonicalUrl"
-       and body =
-         match
-           Markdown.parse
-             ~path:source.path
-             ~body_start_line:split.body_start_line
-             split.body
-         with
-         | Ok md -> Ok md
-         | Error diags -> Error (Diagnostic.to_error diags)
-       in
-       Article { body; description; og_image; canonical_url })
-   in
-   { metadata; content })
-  |> tag_source
+let of_source_diagnostics source =
+  let analyzed = analyze_source source in
+  match analyzed.post, analyzed.diagnostics with
+  | Some post, [] -> Ok post
+  | _, diags -> Error diags
+;;
+
+let of_source source =
+  match of_source_diagnostics source with
+  | Ok post -> Ok post
+  | Error diags ->
+    Error
+      (Error.tag_s
+         (Diagnostic.to_error diags)
+         ~tag:[%message "invalid blog post" ~path:(source.path : Rel_path.t)])
 ;;
 
 let slug t = t.metadata.slug

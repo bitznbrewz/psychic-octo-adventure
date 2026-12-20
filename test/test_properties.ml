@@ -95,6 +95,49 @@ let%expect_test "Quickcheck: Scaffold.suggest_slug is idempotent" =
   [%expect {| ok |}]
 ;;
 
+let gen_valid_tag_string =
+  let open Generator.Let_syntax in
+  let%bind first = gen_alnum
+  and mid = Generator.list_with_length ~length:3 gen_alnum
+  and last = gen_alnum in
+  return (String.of_char_list (first :: (mid @ [ last ])))
+;;
+
+let%expect_test
+    "Quickcheck: every valid tag round-trips through Scaffold.render_draft_post"
+  =
+  Test.run_exn
+    (module struct
+      type t = string list [@@deriving quickcheck, sexp_of]
+
+      let quickcheck_generator = Generator.list_with_length ~length:3 gen_valid_tag_string
+    end)
+    ~f:(fun raw_tags ->
+      let tags =
+        List.map raw_tags ~f:(fun s -> Bitz.Tag.of_string s |> Or_error.ok_exn)
+      in
+      let expected = List.dedup_and_sort tags ~compare:Bitz.Tag.compare in
+      let contents =
+        Bitz.Scaffold.render_draft_post
+          ~title:"Property Post"
+          ~date:(Date.of_string "2026-12-20")
+          ~tags
+        |> Or_error.ok_exn
+      in
+      let parsed =
+        Bitz.Post.of_source
+          { Bitz.Source.path =
+              Bitz.Rel_path.of_string "content/blog/prop.md" |> Or_error.ok_exn
+          ; slug_raw = "prop"
+          ; contents
+          }
+        |> Or_error.ok_exn
+      in
+      assert (List.equal Bitz.Tag.equal expected (Bitz.Post.tags parsed)));
+  print_endline "ok";
+  [%expect {| ok |}]
+;;
+
 let%expect_test "Quickcheck: Rel_path rejects traversal and leading slashes" =
   Test.run_exn
     (module struct
