@@ -264,62 +264,25 @@ let pick_unused_sibling_path ~parent ~prefix =
   attempt 0
 ;;
 
-(* Stable parent-directory lockfile independent of TMPDIR and destination casing.
-   Uses lockf + inode verification so concurrent publishers collide reliably, crashes
-   auto-release via kernel lock cleanup, and normal completion leaves no stray file. *)
-let with_publish_lock ~canonical_parent ~canonical_base ~canonical_dest ~f =
-  let key = Md5.digest_string (String.lowercase canonical_base) |> Md5.to_hex in
-  let lock_path = Filename.concat canonical_parent (sprintf ".bitz-lock.%s" key) in
-  let rec acquire attempts =
-    if attempts > 8
-    then
-      Or_error.error_s
-        [%message
-          "another bitz publish is already running for this output directory"
-            (canonical_dest : string)]
-    else (
-      let fd = Core_unix.openfile lock_path ~mode:[ O_CREAT; O_RDWR ] ~perm:0o600 in
-      let closed = ref false in
-      let close_once () =
-        if not !closed
-        then (
-          closed := true;
-          Core_unix.close fd)
-      in
-      match Core_unix.lockf fd ~mode:F_TLOCK ~len:0L with
-      | exception Core_unix.Unix_error ((EACCES | EAGAIN), _, _) ->
-        close_once ();
-        Or_error.error_s
-          [%message
-            "another bitz publish is already running for this output directory"
-              (canonical_dest : string)]
-      | exception exn ->
-        close_once ();
-        Or_error.error_s
-          [%message "failed to acquire publish lock" (lock_path : string) (exn : exn)]
-      | () ->
-        let fd_stat = Core_unix.fstat fd in
-        let path_matches =
-          match Core_unix.lstat lock_path with
-          | st -> Int.equal st.st_dev fd_stat.st_dev && Int.equal st.st_ino fd_stat.st_ino
-          | exception _ -> false
-        in
-        if not path_matches
-        then (
-          close_once ();
-          acquire (attempts + 1))
-        else
-          Exn.protect ~f ~finally:(fun () ->
-            (match Core_unix.lstat lock_path with
-             | st
-               when Int.equal st.st_dev fd_stat.st_dev
-                    && Int.equal st.st_ino fd_stat.st_ino ->
-               (try Core_unix.unlink lock_path with
-                | _ -> ())
-             | _ | (exception _) -> ());
-            close_once ()))
-  in
-  acquire 0
+(* Parent-directory lock created atomically via [mkdir]. [mkdir] never follows symlinks
+   (even dangling ones), never mutates or deletes pre-existing files, avoids TMPDIR and
+   Unicode case-folding bypasses, and converts filesystem errors cleanly to [Or_error.t]. *)
+let with_publish_lock ~canonical_parent ~canonical_dest ~f =
+  let lock_dir = Filename.concat canonical_parent ".bitz-publish.lock" in
+  match Core_unix.mkdir lock_dir ~perm:0o700 with
+  | () ->
+    Exn.protect ~f ~finally:(fun () ->
+      try Core_unix.rmdir lock_dir with
+      | _ -> ())
+  | exception Core_unix.Unix_error (EEXIST, _, _) ->
+    Or_error.error_s
+      [%message
+        "another bitz publish is already running in this directory (or stale lock exists)"
+          (canonical_dest : string)
+          (lock_dir : string)]
+  | exception exn ->
+    Or_error.error_s
+      [%message "failed to acquire publish lock" (lock_dir : string) (exn : exn)]
 ;;
 
 let publish ~output_dir ~protected_paths ~force artifacts =
@@ -327,7 +290,7 @@ let publish ~output_dir ~protected_paths ~force artifacts =
   let%bind canonical_parent, canonical_base, canonical_dest =
     resolve_and_validate_destination ~output_dir ~protected_paths
   in
-  with_publish_lock ~canonical_parent ~canonical_base ~canonical_dest ~f:(fun () ->
+  with_publish_lock ~canonical_parent ~canonical_dest ~f:(fun () ->
     let%bind target_exists = check_existing_ownership ~canonical_dest ~force in
     let warnings = ref [] in
     let%map () =

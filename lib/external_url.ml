@@ -87,6 +87,15 @@ let is_valid_hostname_label label =
   && String.for_all label ~f:(fun c -> Char.is_alphanum c || Char.equal c '-')
 ;;
 
+let looks_like_numeric_label label =
+  (not (String.is_empty label))
+  && (String.for_all label ~f:Char.is_digit
+      ||
+      let lower = String.lowercase label in
+      String.is_prefix lower ~prefix:"0x"
+      && String.for_all (String.drop_prefix lower 2) ~f:Char.is_hex_digit)
+;;
+
 let is_valid_host host =
   if String.is_empty host
   then false
@@ -95,10 +104,7 @@ let is_valid_host host =
   else (
     let labels = String.split host ~on:'.' in
     let last_label = List.last_exn labels in
-    let looks_numeric =
-      (not (String.is_empty last_label)) && String.for_all last_label ~f:Char.is_digit
-    in
-    if looks_numeric
+    if looks_like_numeric_label last_label
     then is_valid_ipv4 host
     else List.for_all labels ~f:is_valid_hostname_label)
 ;;

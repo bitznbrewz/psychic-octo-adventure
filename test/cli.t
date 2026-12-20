@@ -141,3 +141,26 @@ Symlink input roots with trailing slash or /. are rejected:
   $ test -f ro_out/index.html && echo "new-site-live"
   new-site-live
   $ chmod -R u+w .bitz-backup-ro_out.* && rm -rf .bitz-backup-ro_out.* ro_err.txt
+
+7. Lock safety: dangling lock symlink, pre-existing lock file, and read-only parent:
+
+  $ ln -s content/blog/injected.md .bitz-publish.lock
+  $ bitz build -output pages >/dev/null 2>&1; echo "exit=$?"
+  exit=1
+  $ test ! -e content/blog/injected.md && echo "no-injection"
+  no-injection
+  $ test -L .bitz-publish.lock && rm .bitz-publish.lock
+
+  $ echo "precious" > .bitz-publish.lock
+  $ bitz build -output pages >/dev/null 2>&1; echo "exit=$?"
+  exit=1
+  $ cat .bitz-publish.lock
+  precious
+  $ rm .bitz-publish.lock
+
+  $ mkdir -p ro_parent && chmod 555 ro_parent
+  $ bitz build -output ro_parent/pages 2>ro_parent_err.txt; echo "exit=$?"
+  exit=1
+  $ grep -q "^Build failed:" ro_parent_err.txt && echo "clean-error"
+  clean-error
+  $ chmod 755 ro_parent && rmdir ro_parent && rm ro_parent_err.txt

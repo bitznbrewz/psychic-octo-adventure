@@ -215,6 +215,9 @@ let%expect_test "malformed URLs and invalid site base origins are rejected" =
     ; "https://[1::2::3]"
     ; "https://999.999.999.999"
     ; "https://1.2.3"
+    ; "https://0x100000000"
+    ; "https://example.0xff"
+    ; "https://0xdeadbeef.dev"
     ; "https://bad host/path"
     ; "https://example.org:abc"
     ; "https://example.org:65536"
@@ -262,6 +265,13 @@ let%expect_test "malformed URLs and invalid site base origins are rejected" =
     (url
       (raw https://1.2.3)
       (result (Error ("invalid host in URL" (host 1.2.3)))))
+    (url
+      (raw https://0x100000000)
+      (result (Error ("invalid host in URL" (host 0x100000000)))))
+    (url
+      (raw https://example.0xff)
+      (result (Error ("invalid host in URL" (host example.0xff)))))
+    (url (raw https://0xdeadbeef.dev) (result (Ok https://0xdeadbeef.dev)))
     (url
       (raw "https://bad host/path")
       (result (

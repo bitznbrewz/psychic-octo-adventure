@@ -9,8 +9,10 @@ open! Core
       with [protected_paths] (checked by both canonical filesystem identity [(st_dev,
       st_ino)] and case-folded path), and existing non-empty directories lacking a
       [.bitz-output] ownership marker (unless [~force:true]).
-    - Serializes concurrent publishers targeting the same canonical destination using a
-      parent-directory advisory lockfile (independent of [TMPDIR] and destination casing).
+    - Serializes concurrent publishers in the destination's parent directory via an
+      exclusively created [.bitz-publish.lock] directory ([mkdir]), avoiding symlink
+      traversal, unrelated-file deletion, [TMPDIR] mismatches, and Unicode case-folding
+      lock bypasses.
     - Builds into an exclusively created sibling staging directory using exclusive file
       creation ([O_EXCL]), then swaps into place via backup-and-rename with automatic
       rollback on rename failure (portable POSIX swap; brief non-atomic window between
