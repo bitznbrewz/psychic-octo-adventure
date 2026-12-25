@@ -1,0 +1,41 @@
+namespace bitz
+
+priv fn sample_post(slug: str, fields: str, body: str) -> ichor.Source {
+    source(slug, "---\nexternal: false\ntitle: \"Post $slug\"\ndate: 2026-04-12\n$fields---\n$body")
+}
+
+test "partial metadata retains tags, links, visibility and independent diagnostics" {
+    let issues: Vec<ichor.Diagnostic> = []
+    let src = sample_post("alpha", "description: true\nogImagePath: /none.png\ntags: [blood]\n", "[bad](/dead)")
+    let a = analyze(src, mut issues)
+    assert checkable(a, false) && a.post.is_none()
+    assert a.tags == ["blood"]
+    assert issues.len() == 1
+    assert issues[0].field == "description"
+    if a.content is .Article(art) {
+        assert art.body.links[0].line == 9
+        assert art.image == "none.png"
+    }
+    issues.clear()
+    let bad = analyze(source("Bad Slug", "---\nexternal: false\ndate: 2026-02-30\ndraft: \"yes\"\n---\nBody"), mut issues)
+    assert !checkable(bad, true) && bad.draft.is_none()
+    assert issues.len() == 4
+    let result = ichor.report(move issues)
+    for field in ["date", "draft", "slug", "title"] {
+        assert result.contains("content/blog/Bad Slug.md [$field]:")
+    }
+}
+
+test "external entries require a URL, bypass article fields and never parse body" {
+    let issues: Vec<ichor.Diagnostic> = []
+    let raw = "---\nexternal: true\ntitle: Read\ndate: 2025-02-01\nfeatured: true\nurl: https://example.org\ndescription: true\ntags: [b, a, a]\n---\n```print-spec\nbad\n```"
+    let ext = analyze(source("ext", raw.clone()), mut issues)
+    assert ext.content is .External
+    assert ext.post.is_some() && issues.is_empty()
+    if ext.post is .Some(post) {
+        assert post.featured && post.external_url == "https://example.org"
+        assert post.tags == ["a", "b"]
+    }
+    let broken = analyze(source("bad", raw.replace("https://example.org", "https://-oops")), mut issues)
+    assert broken.post.is_none() && issues[0].field == "url"
+}

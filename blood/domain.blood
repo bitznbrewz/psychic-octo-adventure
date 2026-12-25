@@ -1,0 +1,33 @@
+namespace bitz
+
+priv fn sorted_tags(raw: Vec<str>) -> Vec<str> fails { ichor.Invalid } {
+    let tags: Set<str> = Set.new()
+    for name in raw {
+        let tag = ichor.strip(name)
+        ichor.validate_name(tag, true)?
+        tags.insert(move tag)
+    }
+    let result = tags.items_view().to_vec()
+    result.sort()
+    result
+}
+
+priv fn iso_date(s: str) -> std.time.Date fails { ichor.Invalid } {
+    let trimmed = ichor.strip(s)
+    if trimmed.len() != 10 || trimmed.byte(4) != '-' || trimmed.byte(7) != '-' {
+        fail ichor.Invalid { message: "date must be in YYYY-MM-DD format: $trimmed" }
+    }
+    std.time.parse_date(trimmed) catch {
+        std.Malformed { .. } => fail ichor.Invalid { message: "invalid calendar date: $trimmed" }
+    }
+}
+
+priv fn article_path(slug: str) -> str { "blog/$slug/index.html" }
+priv fn tag_path(tag: str) -> str { "tags/$tag/index.html" }
+
+// Static paths are literal file names, so even an existing % must be encoded.
+priv fn static_href(path: str) -> str {
+    let out = "/"
+    std.enc.push_percent(mut out, path, .Path)
+    out
+}

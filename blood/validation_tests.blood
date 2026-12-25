@@ -1,0 +1,132 @@
+namespace bitz
+
+// Each case gets its own site. Verify every location, including the absence
+// of extra errors, without coupling to the wording of a dependency's message.
+priv fn expect_diagnostics(post: ichor.Source, expected: Vec<str>) needs { std.r#test.Asserts } {
+    let report = build_errors([post.clone()], assets())
+    if expected.is_empty() {
+        std.r#test.assert_eq_str(post.text, report, "no errors")
+        return
+    }
+    let lines = report.lines()
+    std.r#test.assert_eq(post.text, lines.len(), expected.len())
+    for i in 0..std.num.min(lines.len(), expected.len()) {
+        let prefix = "${post.path}${expected[i]}:"
+        std.r#test.assert_msg(lines[i].starts_with(prefix), "${post.text}\nExpected $prefix, got ${lines[i]}")
+    }
+}
+
+priv fn check_values(values: Vec<str>, accepted: Vec<str>) needs { std.r#test.Asserts } {
+    for value in values {
+        for field in ["draft", "description", "tags", "date"] {
+            let fields = if field == "date" { "date: $value" } else { "date: 2024-12-31\n$field: $value" }
+            let post = source("sample", "---\nexternal: false\ntitle: Test\n$fields\n---\nhello\n")
+            expect_diagnostics(post, if accepted.contains(field) { [] } else { [" [$field]"] })
+        }
+    }
+}
+
+test "frontmatter scalars and sequences are accepted only in compatible fields" {
+    check_values([
+        "", "null", "NULL", "~", "yES", "tRUe", "!!str true", "0o34", "2026-2-28", "2026-02-29",
+        "nullx", "yesterday", "\" \"", "\"ok\"", "\"true\"", "|\n  yes", ">\n  true",
+        "&anchor value", "\"\\u000b\"", "\"\\u0088\""
+    ], ["description"])
+    check_values(["Y", "N", "yes", "On", "OFF", "no", "false", "False", "TRUE", "true", "!!bool \"true\""], ["draft"])
+    check_values([
+        "!!int 123", "0", "0123", "0x10", "1_000", "1E10", "12e-4", "-1", "+1", ".3", "1.", ".inf",
+        "-.inf", ".NAN", "NaN", "INF", "infinity", "nAn", "-Infinity", "1234567890", "[TRUE]", "{}",
+        "\"\\u0007\"", "\"\\ufffe\""
+    ], [])
+    check_values(["0000-01-01", "9999-12-31", "2026-01-01", "\"2025-10-20\"", "2026-01-02 # ok"], ["date", "description"])
+    check_values(["[ok, ok]", "[]"], ["tags"])
+}
+
+test "malformed documents and missing fields have distinct diagnostics" {
+    for field in [
+        "other: {a: 1, a: 2}", "<<: {a: b}", "unknown: &foo value\nname: *foo", "other: true\nother: false",
+        "title: b", "other: 1\n...\n--- # hi\nother: 1", "other: {a: 1, <<: 2}", "tags: !!set {b: null}"
+    ] {
+        expect_diagnostics(sample_post("sample", "$field\n", "hello"), [" [frontmatter]"])
+    }
+    for field in ["unknown: [abc, def]", "unknown: !!float .nan", "tags: [home, \"1\"]"] {
+        expect_diagnostics(sample_post("sample", "$field\n", "hello"), [])
+    }
+    for tags in ["[0, x]", "[home--test]"] {
+        expect_diagnostics(sample_post("sample", "tags: $tags\n", "hello"), [" [tags]"])
+    }
+    expect_diagnostics(sample_post("sample", "draft: ~\n", "hello"), [" [draft]"])
+    for body in ["", "# comment\n", "null\n"] {
+        expect_diagnostics(source("sample", "---\n${body}---\nhello"), [" [date]", " [external]", " [title]"])
+    }
+    expect_diagnostics(source("sample", "---\ntitle: test\n---\nhello"), [" [date]", " [external]"])
+    for body in ["abc", "[1]"] {
+        expect_diagnostics(source("sample", "---\n$body\n---\nhello"), [" [frontmatter]"])
+    }
+    let post = sample_post("sample", "", "hello")
+    expect_diagnostics(source("sample", post.text.replace("\n", "\r\n")), [])
+}
+
+@derive(Copy)
+priv enum Authority { Invalid, External, Site }
+
+priv fn check_hosts(hosts: Vec<str>, kind: Authority) needs { std.r#test.Asserts } {
+    for host in hosts {
+        for scheme in ["//", "http://", "https://", "HTTPS://"] {
+            let post = sample_post("sample", "", "[x]($scheme$host/missing)")
+            let missing = kind is .Site && scheme != "http://"
+            expect_diagnostics(post, if kind is .Invalid || missing { [":6 [link]"] } else { [] })
+        }
+        let external = source("sample", "---\nexternal: true\ntitle: Test\ndate: 2024-12-31\nurl: \"https://$host/\"\n---\n")
+        expect_diagnostics(external, if kind is .Invalid { [" [url]"] } else { [] })
+    }
+}
+
+test "authority validation agrees across Markdown links and external post URLs" {
+    check_hosts([
+        "", "[]", "[:::]", "[:::1]", "[::ffff:192.168.1.01]", "example.com.", "0x123", "example.0xab",
+        "ok.example.0x", "ok..example", "a-", "a_b", "-a", "${std.text.repeat("b", 64)}.com",
+        "0x81.0.0.1", "256.255.255.255", "example.org:", "example.org:0", "example.org:65536",
+        "example.org:-80", "example.org:1.2", "example.org:1:2", "example.org@evil.com", "a:b@evil.com",
+        "ü.de", "exa%20mple", "127.1", "127.0.0.01", "[:::::]:9999", "[fe80::1%25eth0]"
+    ], .Invalid)
+    check_hosts([
+        "[::1]", "[1:2:3:4:5:6:7:8]", "[::]", "[::fff:127.1.2.3]", "localhost", "a", "a-b",
+        "${std.text.repeat("b", 63)}.com", "0.0.0.0", "255.255.255.255", "example.org:00080",
+        "example.org:65535", "A.B", "[::1]:443", "bitznbrewz.xyz:444"
+    ], .External)
+    check_hosts(["bitznbrewz.xyz", "BITZNBREWZ.xyz:443"], .Site)
+}
+
+@derive(Copy)
+priv enum Allowed { Neither, LinkOnly, Both }
+
+priv fn check_targets(targets: Vec<str>, allowed: Allowed) needs { std.r#test.Asserts } {
+    for target in targets {
+        let start = "## Föö\n\nRef[^a]\n\n"
+        let end = "[x]($target)\n\n[^a]: blah\n"
+        expect_diagnostics(sample_post("sample", "", "$start$end"), if allowed is .Neither { [":10 [link]"] } else { [] })
+        expect_diagnostics(sample_post("sample", "", "$start!$end"), if allowed is .Both { [] } else { [":10 [image]"] })
+    }
+}
+
+test "article links and images follow separate destination rules" {
+    check_targets([
+        "", "#", "#orrery-portal", "#bad%ZZ", "#%00", "/blog/%2e", "/blog/%2E%2E", "/blog/%2e.",
+        "/favicon.svg#", "/favicon.svg#%zz", "/favicon.svg/", "/css/site.css#", "/rss.xml#main",
+        "/.bitz-output", "data:image/PNG,xyz", "data:image/png", "data:IMAGE/JPEG,a", "data:image/svg+xml,hello",
+        "ftp://a", "file:///", "bad:here", "javascript:foo", "custom+foo:hey", "?a=1&b=2#bad", "%ZZ",
+        "a%2Fb", "a%00b", "a%5Cb", "a%252fb", "///bad", "///", "////", "< /favicon.svg >", "<a b>", "<a#main >"
+    ], .Neither)
+    check_targets([
+        "#main", "#theme-toggle", "#fn-a", "#ref-1-fn-a", "#f%C3%B6%C3%B6", "#%66%C3%B6%C3%B6", "./", ".",
+        "..", "./.", "./..", "../../../", "../..", "/blog", "/blog/", "/blog/index.html", "/blog//", "/blog/.",
+        "/blog/../", "/blog/..", "/blog#main", "/blog/../tags/#main", "/?foo#orrery-canvas", "/css/site.css",
+        "/.nojekyll", "/404.html#theme-toggle", "mailto:test@example.com", "tel:123", "https://bitznbrewz.xyz?x#main",
+        "//bitznbrewz.xyz#main", "?foo", "?foo#main"
+    ], .LinkOnly)
+    check_targets([
+        "/favicon.svg", "/favicon.svg#ok", "data:image/png,xyz", "data:image/png;blah,foo",
+        "DATA:image/gif,abc", "//bitznbrewz.xyz:444/incorrect", "https://[::1]:8080/ok"
+    ], .Both)
+}

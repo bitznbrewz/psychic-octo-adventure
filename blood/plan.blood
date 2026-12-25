@@ -1,0 +1,95 @@
+namespace bitz
+
+priv fn summary_text(s: ichor.Summary) -> str {
+    "(${s.posts} posts, ${s.articles} articles, ${s.tags} tags, ${s.generated} generated, ${s.assets} assets)"
+}
+
+// Index.asset already reports exact duplicates. Report all other conflicts
+// together so a single check can explain multiple incompatible asset names.
+priv fn collisions(files: Vec<ichor.Output>, mut issues: Vec<ichor.Diagnostic>) {
+    let seen: Map<str, str> = Map.new()
+    for file in files {
+        let lower = std.text.lower(file.path)
+        if seen.get_view(lower) is .Some(other) {
+            if other != file.path {
+                ichor.problem(mut issues, "", "output", "case-insensitive output path collision detected: $other and ${file.path}")
+            }
+        } else {
+            seen.insert(move lower, file.path.clone())
+        }
+    }
+    for file in files {
+        let lower = std.text.lower(file.path)
+        for i in 0..lower.len() {
+            if lower.byte(i) == '/' && seen.get_view(lower[0..i]) is .Some(parent) {
+                ichor.problem(mut issues, "", "output", "output file-vs-directory prefix collision detected: $parent and ${file.path}")
+            }
+        }
+    }
+}
+
+priv fn analyze_sources(move sources: Vec<ichor.Source>, mut ambiguous: Set<str>, mut issues: Vec<ichor.Diagnostic>) -> Vec<Analyzed> {
+    sources.sort_by { a, b => a.path.cmp(b.path) }
+    let first: Map<str, str> = Map.new()
+    let all: Vec<Analyzed> = []
+    for src in sources {
+        let a = analyze(src, mut issues)
+        if !a.slug.is_empty() {
+            if first.get_view(a.slug) is .Some(previous) {
+                ichor.problem(mut issues, a.path, "slug", "duplicate slug '${a.slug}' (conflicts with $previous)")
+                ambiguous.insert(a.slug.clone())
+            } else { first.insert(a.slug.clone(), a.path.clone()) }
+        }
+        all.push(move a)
+    }
+    all
+}
+
+priv fn render_plan(config: Config, all: Vec<Analyzed>, assets: Vec<str>, drafts: bool) -> ichor.Plan {
+    let files: Vec<ichor.Output> = []
+    let posts: Vec<Post> = []
+    let seen: Set<str> = Set.new()
+    for a in all {
+        if !visible(a, drafts) { continue }
+        let .Some(post) = a.post else { continue }
+        if !seen.insert(a.slug.clone()) { continue }
+        if a.content is .Article(art) {
+            files.push(ichor.generated(article_path(a.slug), article_page(config, post, art)))
+        }
+        posts.push(post.clone())
+    }
+    let articles = files.len()
+    posts.sort_by { a, b =>
+        let by_date = std.time.days_from_civil(b.date).cmp(std.time.days_from_civil(a.date))
+        if by_date is .Equal { a.slug.cmp(b.slug) } else { by_date }
+    }
+    let dir = directory(posts)
+    files.push(ichor.generated("index.html", home_page(config, dir)))
+    files.push(ichor.generated("blog/index.html", blog_page(config, dir)))
+    files.push(ichor.generated("tags/index.html", tag_index(config, dir)))
+    files.push(ichor.generated("404.html", not_found_page(config)))
+    files.push(ichor.generated("rss.xml", rss(config, posts)))
+    files.push(ichor.generated(".nojekyll", ""))
+    for tag in dir.tags { files.push(ichor.generated(tag_path(tag), tag_page(config, dir, tag))) }
+    let summary = ichor.Summary {
+        posts: posts.len(), articles, tags: dir.tags.len()
+        generated: files.len(), assets: assets.len()
+    }
+    for path in assets { files.push(ichor.Output { path: path.clone(), data: .Asset }) }
+    files.sort_by { a, b => a.path.cmp(b.path) }
+    ichor.Plan { files, summary }
+}
+
+// Both commands perform a full plan, including rendering all pages. Only a
+// successful build gets the filesystem capability to publish that plan.
+priv fn plan(config: Config, move sources: Vec<ichor.Source>, assets: Vec<str>, drafts: bool) -> ichor.Plan fails { ichor.Invalid } {
+    let issues: Vec<ichor.Diagnostic> = []
+    let ambiguous: Set<str> = Set.new()
+    let all = analyze_sources(move sources, mut ambiguous, mut issues)
+    let index = validation_index(config, all, assets, ambiguous, drafts, mut issues)?
+    let result = render_plan(config, all, assets, drafts)
+    collisions(result.files, mut issues)
+    check_links(index, all, drafts, mut issues)
+    if !issues.is_empty() { fail ichor.Invalid { message: ichor.report(move issues) } }
+    result
+}

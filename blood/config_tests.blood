@@ -1,0 +1,34 @@
+namespace bitz
+
+priv const SAMPLE_CONFIG: str = r#"((title "What the Bitz") (description "Periodic word soup") (base_url "https://bitznbrewz.xyz") (author Bitznbrewz))"#
+
+test "site configuration is a strict sexp record" {
+    let config = parse_config(SAMPLE_CONFIG)?
+    assert config.title == "What the Bitz"
+    assert config.github.is_empty() && config.x.is_empty()
+    let fancy = parse_config("; hi\n((title \" (a) \\\"quote\\\" \") (description \"Hi\\x21\") #| ignored |# (base_url https://x.org/) (author me) (x_url https://x.com/me))")?
+    assert fancy.title == "(a) \"quote\""
+    assert fancy.description == "Hi!"
+    assert fancy.base == "https://x.org"
+    assert fancy.x == "https://x.com/me"
+    for bad in [
+        "()", ")", "((title", "(title title)",
+        SAMPLE_CONFIG.replace("Bitznbrewz", "\"  \""),
+        SAMPLE_CONFIG.replace("(author", "(title oops) (author"),
+        SAMPLE_CONFIG.replace("(author", "(bad oops) (author"),
+        SAMPLE_CONFIG.replace("(author", "(github_url file:///bad) (author")
+    ] {
+        assert (try parse_config(bad)).is_err()
+    }
+    for suffix in ["/sub", "?", "?x=y", "#", "#f", "//"] {
+        let raw = SAMPLE_CONFIG.replace(".xyz", ".xyz$suffix")
+        assert (try parse_config(raw)).is_err()
+    }
+}
+
+test "sexp comments skip complete lists, quoted atoms and other commented expressions" {
+    let src = SAMPLE_CONFIG.replace("(author", r##"#; #; (title "ignored") ((nested) (x)) #| "|#" #| y |# |# (author #; "z""##)
+    assert parse_config(src)? == parse_config(SAMPLE_CONFIG)?
+    assert (try parse_config("$SAMPLE_CONFIG #;")).is_err()
+    assert (try parse_config(SAMPLE_CONFIG.replace("(author", "#; (bad #;) (author"))).is_err()
+}

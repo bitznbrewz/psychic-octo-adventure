@@ -1,0 +1,32 @@
+namespace bitz
+
+priv fn publication_date(date: std.time.Date) -> str {
+    let weekday = std.time.weekday_short(std.time.weekday(date))
+    let month = std.time.month_short(date.month)
+    let iso = std.time.format_date(date)
+    "$weekday, ${iso[8..10]} $month ${iso[0..4]} 00:00:00 GMT"
+}
+
+// Escape double quotes in RSS text nodes as well as attribute values.
+priv fn xml_tag(mut out: str, tag: str, value: str) {
+    out.push("<$tag>${ichor.escape_markdown(value)}</$tag>")
+}
+
+priv fn rss(c: Config, posts: Vec<Post>) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\"><channel>"
+    xml_tag(mut out, "title", c.title)
+    xml_tag(mut out, "description", c.description)
+    xml_tag(mut out, "link", c.base)
+    for p in posts {
+        let link = if p.external_url.is_empty() { "${c.base}/blog/${p.slug}" } else { p.external_url.clone() }
+        out.push("<item>")
+        xml_tag(mut out, "title", p.title)
+        xml_tag(mut out, "link", link)
+        out.push("<guid isPermaLink=\"true\">${ichor.escape_markdown(link)}</guid>")
+        if !p.description.is_empty() { xml_tag(mut out, "description", p.description) }
+        xml_tag(mut out, "pubDate", publication_date(p.date))
+        out.push("</item>")
+    }
+    out.push("</channel></rss>\n")
+    out
+}

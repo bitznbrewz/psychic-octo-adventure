@@ -1,0 +1,23 @@
+namespace bitz
+
+priv fn shell_ids(home: bool = false) -> Vec<str> {
+    let ids: Vec<str> = ["main", "theme-toggle"]
+    if home {
+        ids.push("orrery-canvas")
+        ids.push("orrery-portal")
+    }
+    ids
+}
+
+priv fn markdown(raw: str, path: str, first: u64, mut issues: Vec<ichor.Diagnostic>) -> ichor.markdown.Document {
+    // All template IDs are reserved in articles. Only the home page actually
+    // exposes the two orrery IDs as valid fragment destinations.
+    let doc = ichor.markdown.render(raw, ichor.markdown.Options {
+        path: path.clone()
+        first_line: first
+        reserved_ids: shell_ids(true)
+        cards: true
+    })
+    issues.append_move(std.mem.take(mut doc.issues))
+    doc
+}

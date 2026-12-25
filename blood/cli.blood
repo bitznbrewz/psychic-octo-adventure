@@ -1,0 +1,124 @@
+namespace bitz
+
+priv const VERSION: str = "bitz 0.1.0 (Blood + Ichor)"
+priv const USAGE: str = "bitznbrewz blog static site generator\n\n  bitz check    Validate the site without writing\n  bitz build    Validate and publish a static site\n  bitz serve    Preview the built site on 127.0.0.1\n  bitz new      Scaffold a draft post\n  bitz help     Explain a command\n  bitz version  Print the program version\n\nRun bitz COMMAND -help for flags."
+
+priv fn usage(command: str) -> str {
+    let inputs = "  -config PATH    Site configuration (site.sexp)\n  -content DIR    Directory containing blog/ (content)\n  -public DIR     Static assets (public)\n  -drafts         Include draft posts"
+    match command {
+        "build" => "bitz build [FLAGS]\n\n$inputs\n  -output DIR     Destination (pages)\n  -force          Replace a non-empty directory without a .bitz-output marker"
+        "check" => "bitz check [FLAGS]\n\n$inputs"
+        "serve" => "bitz serve [FLAGS]\n\nPreview the current build on 127.0.0.1. Run bitz build to refresh it.\n  -output DIR     Built directory (pages)\n  -port PORT      Local port (default 3000, 0 for a free port)"
+        "new" => "bitz new TITLE [FLAGS]\nbitz new [FLAGS] -- TITLE\n\n  -content DIR    Directory containing blog/ (content)\n  -slug SLUG      Override the suggested slug\n  -tags TAGS      Comma-separated tags\n  -date YYYY-MM-DD  Publication date (today)"
+        "version" => "bitz version [-version] [-build-info]"
+        "help" => "bitz help [COMMAND] [-recursive] [-flags] [-expand-dots]"
+        _ => USAGE
+    }
+}
+
+priv struct Args {
+    command: str
+    flags: Map<str, str> = Map.new()
+    operand: Option<str> = .None
+}
+
+priv fn unique_prefix(s: str, choices: [str]) -> str fails { ichor.Invalid } {
+    let found = ""
+    for name in choices {
+        if name == s { return name.clone() }
+        if name.starts_with(s) {
+            if !found.is_empty() { fail ichor.Invalid { message: "ambiguous prefix: $s" } }
+            found = name.clone()
+        }
+    }
+    if found.is_empty() { fail ichor.Invalid { message: "unknown command or flag $s" } }
+    found
+}
+
+priv fn command_name(s: str) -> str fails { ichor.Invalid } {
+    unique_prefix(s, ["check", "build", "serve", "new", "help", "version"])?
+}
+
+priv fn flag_name(command: str, s: str) -> str fails { ichor.Invalid } {
+    if s is "--help" | "-?" { return "-help" }
+    match command {
+        "check" => unique_prefix(s, ["-help", "-config", "-content", "-public", "-drafts"])?
+        "serve" => unique_prefix(s, ["-help", "-output", "-port"])?
+        "build" => unique_prefix(s, ["-help", "-config", "-content", "-public", "-drafts", "-output", "-force"])?
+        "new" => unique_prefix(s, ["-help", "-content", "-slug", "-date", "-tags"])?
+        "version" => unique_prefix(s, ["-help", "-build-info", "-version"])?
+        _ => unique_prefix(s, ["-help", "-recursive", "-flags", "-expand-dots"])?
+    }
+}
+
+priv fn parse_args(args: Vec<str>) -> Args fails { ichor.Invalid } {
+    if args.is_empty() { fail ichor.Invalid { message: USAGE } }
+    if args[0] is "-version" | "--version" | "-build-info" | "--build-info" {
+        return Args { command: "version" }
+    }
+    if args[0] is "-help" | "--help" | "-?" | "-h" {
+        let topic = if args.len() > 1 { command_name(args[1])? } else { "" }
+        return Args { command: "help", operand: .Some(topic) }
+    }
+    let command = command_name(args[0])?
+    let parsed = Args { command: command.clone() }
+    let operands_only = false
+    let i: u64 = 1
+    while i < args.len() {
+        let s = args[i]
+        i += 1
+        if !operands_only && s == "--" {
+            operands_only = true
+            continue
+        }
+        if operands_only || !s.starts_with("-") || s == "-" {
+            if parsed.operand.is_some() || !(command is "new" | "help") {
+                fail ichor.Invalid { message: "unexpected argument '$s'" }
+            }
+            parsed.operand = .Some(if command == "help" { command_name(s)? } else { s.clone() })
+            continue
+        }
+        let key = flag_name(command, s)?
+        if key == "-help" { return Args { command: "help", operand: .Some(command.clone()) } }
+        if parsed.flags.contains(key) { fail ichor.Invalid { message: "flag $key passed more than once" } }
+        let value = if key is "-config" | "-content" | "-public" | "-output" | "-port" | "-slug" | "-tags" | "-date" {
+            if i == args.len() { fail ichor.Invalid { message: "missing argument to $key" } }
+            i += 1
+            args[i - 1].clone()
+        } else { "" }
+        parsed.flags.insert(move key, move value)
+    }
+    if command == "new" && parsed.operand.is_none() {
+        fail ichor.Invalid { message: "missing anonymous argument: TITLE" }
+    }
+    parsed
+}
+
+priv fn scaffold(args: Args, content: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { ichor.Invalid, std.sys.IoError } {
+    let title = ichor.strip(args.operand ?? "")
+    if title.is_empty() { fail ichor.Invalid { message: "post title must not be empty" } }
+    ichor.validate_text(title, true)?
+    let slug = if args.flags.get_view("-slug") is .Some(raw) {
+        ichor.validate_name(raw)?
+        raw.to_owned()
+    } else { ichor.suggest_slug(title)? }
+    let date = if args.flags.get_view("-date") is .Some(raw) {
+        iso_date(raw)?
+    } else { std.time.local(std.sys.Clock.wall())?.date }
+    let tags: Vec<str> = []
+    if args.flags.lookup("-tags") is .Some(raw) {
+        if ichor.strip(raw).is_empty() { fail ichor.Invalid { message: "-tags must not be empty" } }
+        tags = raw.split(",")
+    }
+    let text = draft_text(title, date, tags)?
+    let issues: Vec<ichor.Diagnostic> = []
+    let draft = analyze(source(slug, text.clone()), mut issues)
+    if !issues.is_empty() { fail ichor.Invalid { message: ichor.report(move issues) } }
+    if !(draft.draft is .Some(true)) { fail ichor.Invalid { message: "draft did not round-trip" } }
+    let path = std.path.join(blog_dir(content)?, "$slug.md")
+    write_new(path, text) catch {
+        std.sys.IoError { kind: .Exists, .. } => fail ichor.Invalid { message: "post file already exists: $path" }
+        _ => ?
+    }
+    "Created $path"
+}

@@ -1,0 +1,179 @@
+namespace bitz
+
+test "build and replace in memory with a marker, no stale files and exact asset bytes" {
+    provide { std.sys.MemFs } {
+        example_site()?
+        let bytes: Vec<u8> = [0, 1, 255, 96]
+        std.sys.Fs.write("public/data.bin", bytes)?
+        let b = build_site(Paths {}, true, false)?
+        assert b.summary.articles == 2 && b.warning.is_none()
+        assert std.sys.Fs.read_text("pages/.bitz-output")? == STAMP
+        assert std.sys.Fs.read("pages/data.bin")? == bytes
+        assert std.sys.Fs.exists("pages/blog/secret_draft/index.html")?
+        let next = build_site(Paths {}, false, false)?
+        assert next.summary.articles == 1 && next.warning.is_none()
+        assert !(std.sys.Fs.exists("pages/blog/secret_draft/index.html")?)
+        assert std.sys.Fs.read_text("pages/blog/the_struggle/index.html")?.contains("<p>Hello</p>")
+        assert !(std.sys.Fs.exists(LOCK_NAME)?)
+    }
+}
+
+test "publish accepts Ichor binary outputs and rejects invalid plans before replacement" {
+    provide { std.sys.MemFs } {
+        example_site()?
+        let bytes: Vec<u8> = [0, 255, 10, 13, 128]
+        let site = check_site(Paths {}, false)?
+        site.files.push(ichor.Output { path: "media/chart.png", data: .Binary(bytes.clone()) })
+        assert publish(site, Paths {}, false)?.is_none()
+        assert std.sys.Fs.read("pages/media/chart.png")? == bytes
+        for path in ["../escape", ".bitz-output", ".BITZ-output/other", "INDEX.HTML", "blog", "css/site.css"] {
+            let bad = check_site(Paths {}, false)?
+            bad.files.push(ichor.generated(path.clone(), "invalid"))
+            let result: Option<Option<str>> = try publish(bad, Paths {}, true)
+            assert result.is_none()
+            assert std.sys.Fs.read("pages/media/chart.png")? == bytes
+            assert !(std.sys.Fs.exists(LOCK_NAME)?)
+        }
+        assert !(std.sys.Fs.exists("escape")?)
+    }
+}
+
+test "staging rejects an asset directory replaced by a symlink after check" {
+    provide { std.sys.MemFs } {
+        example_site()?
+        let site = check_site(Paths {}, false)?
+        std.sys.Fs.rename("public/css", "outside")?
+        std.sys.Fs.symlink("../outside", "public/css")?
+        let result: Option<Option<str>> = try publish(site, Paths {}, true)
+        assert result.is_none()
+        assert !(std.sys.Fs.exists("pages")?)
+        assert !(std.sys.Fs.exists(LOCK_NAME)?)
+    }
+}
+
+test "macOS temporary destinations work without allowing arbitrary directory aliases" {
+    provide { std.sys.MemFs } {
+        example_site()?
+        std.sys.Fs.make_dir_all("/private/tmp")?
+        std.sys.Fs.symlink("private/tmp", "/tmp")?
+        let site = check_site(Paths {}, false)?
+        assert publish(site, Paths { output: "/tmp/preview" }, false)?.is_none()
+        assert std.sys.Fs.read_text("/private/tmp/preview/.bitz-output")? == STAMP
+        std.sys.Fs.symlink("private/tmp", "/other")?
+        let result: Option<Option<str>> = try publish(site, Paths { output: "/other/preview" }, true)
+        assert result.is_none()
+    }
+}
+
+test "even force refuses aliases, current directory, ancestors and protected input paths" {
+    provide { std.sys.MemFs } {
+        example_site()?
+        let p = check_site(Paths {}, false)?
+        for dest in ["", " ", ".", "..", "/", "./", "content", "CONTENT", "content/blog", "public/css/out", "site.sexp", "public", "public/.", "content/../public", "content/..", "pages ", "missing/out", LOCK_NAME] {
+            let result: Option<Option<str>> = try publish(p, Paths { output: dest.clone() }, true)
+            assert result.is_none()
+        }
+        assert std.sys.Fs.exists("content/blog/the_struggle.md")?
+        assert std.sys.Fs.exists("public/css/site.css")?
+        assert !(std.sys.Fs.exists(LOCK_NAME)?)
+    }
+}
+
+test "build and preview both require a genuine output marker" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, TestListener } {
+        example_site()?
+        std.sys.Fs.make_dir_all("pages")?
+        std.sys.write_text("pages/sentinel", "untouched")?
+        for wrong in ["", "other tool\n", STAMP.replace("bitz", "fake")] {
+            std.sys.write_text("pages/.bitz-output", wrong)?
+            assert cli(["serve"]) == 1
+            assert cli(["build"]) == 1
+            assert std.sys.Fs.read_text("pages/sentinel")? == "untouched"
+            assert !(std.sys.Fs.exists(LOCK_NAME)?)
+        }
+        let binary = std.bytes.of_str(STAMP)
+        binary[0] = 255
+        std.sys.Fs.write("pages/.bitz-output", binary)?
+        assert !has_output_marker("pages")?
+        assert cli(["build"]) == 1
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("invalid UTF-8")
+        assert std.sys.Fs.read_text("pages/sentinel")? == "untouched"
+        assert cli(["build", "-force"]) == 0
+        assert cli(["serve"]) == 0
+        assert cli(["build"]) == 0
+        assert !(std.sys.Fs.exists("pages/sentinel")?)
+    }
+}
+
+test "ownership, symlinked marker, lock safety and intentional replacement" {
+    provide { std.sys.MemFs } {
+        example_site()?
+        let p = check_site(Paths {}, false)?
+        std.sys.Fs.make_dir_all("pages")?
+        std.sys.write_text("pages/sentinel", "unchanged")?
+        let result: Option<Option<str>> = try publish(p, Paths {}, false)
+        assert result.is_none()
+        assert std.sys.Fs.read_text("pages/sentinel")? == "unchanged"
+        std.sys.Fs.symlink("sentinel", "pages/.bitz-output")?
+        let result: Option<Option<str>> = try publish(p, Paths {}, false)
+        assert result.is_none()
+        std.sys.Fs.symlink("content/blog/injected.md", LOCK_NAME)?
+        let result: Option<Option<str>> = try publish(p, Paths {}, true)
+        assert result.is_none()
+        assert !(std.sys.Fs.exists("content/blog/injected.md")?)
+        std.sys.Fs.remove(LOCK_NAME)?
+        std.sys.write_text(LOCK_NAME, "precious")?
+        let result: Option<Option<str>> = try publish(p, Paths {}, true)
+        assert result.is_none()
+        assert std.sys.Fs.read_text(LOCK_NAME)? == "precious"
+        std.sys.Fs.remove(LOCK_NAME)?
+        assert publish(p, Paths {}, true)?.is_none()
+        assert !(std.sys.Fs.exists("pages/sentinel")?)
+        assert std.sys.Fs.read_text("pages/.bitz-output")? == STAMP
+    }
+}
+
+test "input symlinks and symlink ancestors are refused even with trailing slash or dot" {
+    provide { std.sys.MemFs } {
+        example_site()?
+        std.sys.Fs.make_dir_all("real/child")?
+        std.sys.Fs.symlink("real", "sym")?
+        let p = check_site(Paths {}, false)?
+        for output in ["sym", "sym/out", "sym/child/out", "sym/../out"] {
+            let result: Option<Option<str>> = try publish(p, Paths { output: output.clone() }, true)
+            assert result.is_none()
+        }
+        std.sys.Fs.symlink("public", "sym_public")?
+        for dir in ["sym_public", "sym_public/", "sym_public/."] {
+            let result: Option<Vec<str>> = try load_assets(dir)
+            assert result.is_none()
+        }
+        std.sys.Fs.symlink("../site.sexp", "public/leak")?
+        let result: Option<ichor.Plan> = try check_site(Paths {}, false)
+        assert result.is_none()
+        std.sys.Fs.remove("public/leak")?
+        std.sys.Fs.symlink("the_struggle.md", "content/blog/linked.md")?
+        let result: Option<ichor.Plan> = try check_site(Paths {}, false)
+        assert result.is_none()
+    }
+}
+
+test "staging failures clean up, and failed swaps restore the previous site" {
+    provide { std.sys.MemFs } {
+        example_site()?
+        let p = check_site(Paths {}, false)?
+        std.sys.Fs.make_dir_all("pages")?
+        std.sys.write_text("pages/old", "still here")?
+        std.sys.Fs.remove("public/js/theme.js")?
+        let result: Option<Option<str>> = try publish(p, Paths {}, true)
+        assert result.is_none()
+        assert std.sys.Fs.read_text("pages/old")? == "still here"
+        for entry in std.sys.Fs.list(".")? {
+            assert !entry.name.starts_with(".bitz-")
+        }
+        let result: Option<()> = try swap("missing-stage", "pages", "backup")
+        assert result.is_none()
+        assert std.sys.Fs.read_text("pages/old")? == "still here"
+        assert !(std.sys.Fs.exists("backup")?)
+    }
+}

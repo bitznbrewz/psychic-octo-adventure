@@ -1,0 +1,44 @@
+namespace bitz
+
+test "URL paths resolve from an article and reject encoded traversal before normalization" {
+    let index = ichor.links.Index.new("https://bitznbrewz.xyz")?
+    let page = article_path("alpha")
+    index.page(page, ["intro"])?
+    index.page("tags/index.html", shell_ids())?
+    index.asset("a b.png")?
+    index.link(page, "../../a%20b.png", true)?
+    index.link(page, "/blog/../tags/#main")?
+    index.link(page, "./?a=1#intro")?
+    index.link(page, "?q#intro")?
+    for path in ["/%2e/", "/%2E%2e/", "/.%2e/", "/%5C/", "/a%2Fb", "/%00", "/%ZZ", "/%"] {
+        let error = try index.link(page, path)
+        assert error.is_err()
+        if error is .Err(e) { assert e.message.contains("percent-encod") }
+    }
+}
+
+test "authority classification checks same-origin targets and restricts images" {
+    let index = ichor.links.Index.new("https://bitznbrewz.xyz")?
+    let page = article_path("alpha")
+    index.page("index.html", shell_ids(true))?
+    for target in ["https://bitznbrewz.xyz:443/#main", "//BITZNBREWZ.XYZ#main", "/#main"] {
+        index.link(page, target)?
+        assert (try index.link(page, target.replace("main", "unknown"))).is_err()
+    }
+    for target in ["mailto:test@example.org", "tel:123", "https://bitznbrewz.xyz:444/missing", "http://bitznbrewz.xyz/missing"] {
+        index.link(page, target)?
+    }
+    for target in ["javascript:/", "tel:123", "https:/bad", "//", " /a", "/a ", "data:text/html,bad"] {
+        assert (try index.link(page, target, true)).is_err()
+    }
+}
+
+test "equivalent IPv6 origins cannot bypass blog fragment checks" {
+    let config = parse_config(SAMPLE_CONFIG.replace("bitznbrewz.xyz", "[::1]"))?
+    let src = sample_post("alpha", "", "[valid](https://[0:0:0:0:0:0:0:1]:443/blog/alpha/#main)")
+    let _ = plan(config, [src.clone()], assets(), false)?
+    let broken = source("alpha", src.text.replace("#main", "#missing"))
+    let result = try plan(config, [move broken], assets(), false)
+    assert result.is_err()
+    if result is .Err(error) { assert error.message.contains("unknown fragment '#missing'") }
+}

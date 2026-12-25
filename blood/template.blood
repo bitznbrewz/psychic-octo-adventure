@@ -1,0 +1,175 @@
+namespace bitz
+
+priv const REQUIRED_ASSETS: [str; 16] = [
+    "css/site.css", "js/theme.js", "favicon.svg", "favicon.ico",
+    "images/keep.webp", "images/keep.svg", "fonts/keep-title.woff2",
+    "fonts/departure-mono.woff2", "fonts/departure-mono-LICENSE.txt",
+    "fonts/ibm-plex-mono.woff2", "fonts/ibm-plex-mono-400-italic.woff2",
+    "fonts/ibm-plex-mono-500-normal.woff2", "fonts/ibm-plex-mono-700-normal.woff2",
+    "fonts/ibm-plex-mono-LICENSE.txt", "fonts/vt323.woff2", "fonts/vt323-LICENSE.txt"
+]
+
+priv const THEME: str = r#"<script>(function(){try{if(localStorage.getItem("theme")==="light")document.documentElement.classList.add("light");}catch(_){}})();</script>"#
+
+priv const BLANK: str = r#" target="_blank" rel="noopener noreferrer""#
+
+priv struct Head {
+    title: str
+    description: str
+    canonical: str
+    active: str
+    article: bool = false
+    image: str = ""
+}
+
+// Keep decorative symbol IDs out of Markdown's fragment namespace.
+priv fn icon(name: str) -> str {
+    "<svg class=\"$name\" aria-hidden=\"true\"><use href=\"/images/keep.svg#$name\"></use></svg>"
+}
+
+priv fn nav_link(mut out: str, head: Head, href: str, symbol: str, label: str) {
+    out.push("<a href=\"$href\"")
+    if head.active == href {
+        out.push(r#" aria-current="page""#)
+    } else if head.active == "/" && href == "/blog/" {
+        out.push(r#" id="orrery-portal""#)
+    }
+    out.push(">${icon(symbol)}$label</a>")
+}
+
+priv fn site_header(mut out: str, head: Head, author: str, description: str) {
+    out.push(r##"<header class="keep"><a href="#main" class="skip-link">Skip to content</a>"##)
+    out.push(r#"<div class="atmosphere" aria-hidden="true"><span class="embers"></span></div>"#)
+    if head.active == "/" {
+        out.push(r#"<div class="masthead" id="orrery-canvas">"#)
+        out.push(icon("bat"))
+        out.push("<h1 class=\"wordmark\">$author</h1><p class=\"intro\">${ichor.escape_text(description)}</p></div>")
+    } else {
+        out.push(r#"<a href="/" class="signature">"#)
+        out.push(icon("bat"))
+        out.push("<span class=\"wordmark\">$author</span></a>")
+    }
+    out.push(r#"<nav aria-label="Primary">"#)
+    nav_link(mut out, head, "/", "tower", "Home")
+    nav_link(mut out, head, "/blog/", "book", "Blog")
+    nav_link(mut out, head, "/tags/", "tag", "Tags")
+    nav_link(mut out, head, "/rss.xml", "feed", "RSS")
+    out.push("</nav></header>")
+}
+
+priv fn social(mut out: str, url: str, label: str) {
+    if !url.is_empty() {
+        out.push("<a href=\"${ichor.escape_attr(url)}\"$BLANK>$label${icon("out")}</a>")
+    }
+}
+
+priv fn site_footer(mut out: str, config: Config, author: str) {
+    out.push("<footer><div class=\"finial\">${icon("flourish")}</div>")
+    out.push("<div class=\"credits\"><a href=\"/\">© $author</a>")
+    out.push(r#"<button id="theme-toggle" type="button" aria-label="Light mode">"#)
+    out.push(icon("sun"))
+    out.push(icon("moon"))
+    out.push(r#"</button><div class="elsewhere">"#)
+    social(mut out, config.github, "GitHub")
+    social(mut out, config.x, "X")
+    out.push("<a href=\"/rss.xml\">RSS${icon("out")}</a></div></div></footer>")
+}
+
+priv fn page_shell(config: Config, head: Head, content: str) -> str {
+    let out = "<!DOCTYPE html>\n"
+    let url = ichor.escape_attr(head.canonical)
+    let description = ichor.escape_attr(head.description)
+    let kind = if head.article { "article" } else { "website" }
+    out.push(r#"<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">"#)
+    out.push(r##"<meta name="theme-color" content="#0c0912">"##)
+    out.push("<title>${ichor.escape_text(head.title)}</title>")
+    out.push("<meta name=\"description\" content=\"$description\"><link rel=\"canonical\" href=\"$url\">")
+    out.push("<meta property=\"og:title\" content=\"${ichor.escape_attr(head.title)}\">")
+    out.push("<meta property=\"og:description\" content=\"$description\">")
+    out.push("<meta property=\"og:type\" content=\"$kind\"><meta property=\"og:url\" content=\"$url\">")
+    if !head.image.is_empty() {
+        let img = "${config.base}${static_href(head.image)}"
+        out.push("<meta property=\"og:image\" content=\"${ichor.escape_attr(img)}\">")
+    }
+    out.push(r#"<link href="/favicon.svg" rel="icon" type="image/svg+xml"><link href="/favicon.ico" rel="icon" type="image/x-icon">"#)
+    out.push("<link href=\"/rss.xml\" rel=\"alternate\" type=\"application/rss+xml\" title=\"${ichor.escape_attr(config.title)}\">")
+    out.push(r#"<link href="/css/site.css" rel="stylesheet">"#)
+    out.push(r#"<link href="/fonts/keep-title.woff2" rel="preload" as="font" type="font/woff2" crossorigin="anonymous">"#)
+    out.push(r#"<link href="/images/keep.webp" rel="preload" as="image">"#)
+    out.push(THEME)
+    out.push(r#"<script src="/js/theme.js" defer></script></head>"#)
+    if head.active == "/" { out.push(r#"<body class="home-page">"#) } else { out.push("<body>") }
+    let author = ichor.escape_text(std.text.ascii_lower_str(config.author))
+    site_header(mut out, head, author, config.description)
+    out.push(r#"<main id="main">"#)
+    out.push(content)
+    out.push("</main>")
+    site_footer(mut out, config, author)
+    out.push("</body></html>\n")
+    out
+}
+
+priv fn rule(left: str, right: str) -> str {
+    "<div class=\"rule\">$left<span class=\"thread\"></span>$right</div>"
+}
+
+priv fn heading(label: str, date: str = "", home: bool = false) -> str {
+    let h = if home { "h2" } else { "h1" }
+    rule("<$h>${icon("gem")}${ichor.escape_text(label)}</$h>", date)
+}
+
+priv fn back_link(href: str, label: str) -> str {
+    "<a href=\"$href\" class=\"action back\">${icon("arrow")}$label</a>"
+}
+
+priv fn still_life() -> str {
+    "<div class=\"still-life\">${icon("candlelight")}</div>"
+}
+
+priv fn empty_state(message: str, href: str = "", label: str = "") -> str {
+    let out = "<div class=\"spread\"><div><p class=\"empty\">$message</p>"
+    if !href.is_empty() { out.push("<a href=\"$href\" class=\"action\">$label${icon("arrow")}</a>") }
+    out.push("</div>${still_life()}</div>")
+    out
+}
+
+priv fn not_found_page(c: Config) -> str {
+    let body = "<section>${heading("404")}"
+    body.push(empty_state("This page has vanished into the night.", "/", "Return home"))
+    body.push("</section>")
+    page_shell(c, Head {
+        title: "Not Found | ${c.title}", description: "Page not found."
+        canonical: "${c.base}/", active: "/404.html"
+    }, body)
+}
+
+priv fn tag_pills(tags: Vec<str>) -> str {
+    if tags.is_empty() { return "" }
+    let out = "<div class=\"tag-list\">"
+    for tag in tags { out.push("<a href=\"/tags/$tag/\" class=\"tag-pill\">#$tag</a>") }
+    out.push("</div>")
+    out
+}
+
+priv fn time_tag(date: std.time.Date, kind: str) -> str {
+    let label = "${std.time.month_short(date.month)} ${date.day.to_u64()}, ${date.year}"
+    "<time datetime=\"${std.time.format_date(date)}\" class=\"$kind-date\">$label</time>"
+}
+
+priv fn article_page(c: Config, p: Post, a: Article) -> str {
+    let canonical = if a.canonical.is_empty() { "${c.base}/blog/${p.slug}" } else { a.canonical.clone() }
+    let description = if p.description.is_empty() { c.description.clone() } else { p.description.clone() }
+    let head = Head {
+        title: "${p.title} | ${c.title}", canonical, description
+        active: "/blog/", article: true, image: a.image.clone()
+    }
+    let back = back_link("/blog/", "Back to blog")
+    let out = r#"<article class="reader">"#
+    out.push(rule(back, time_tag(p.date, "article")))
+    out.push("<h1 class=\"headline\">${ichor.escape_text(p.title)}</h1>")
+    out.push(tag_pills(p.tags))
+    out.push("<div class=\"prose\">")
+    out.push(a.body.html)
+    out.push("</div>$back</article>")
+    page_shell(c, head, out)
+}

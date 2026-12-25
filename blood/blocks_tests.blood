@@ -1,0 +1,38 @@
+namespace bitz
+
+// Exercise fences through the same Markdown options as a real blog post.
+priv fn fence(kind: str, raw: str) -> str fails { ichor.Invalid } {
+    let issues: Vec<ichor.Diagnostic> = []
+    let doc = markdown("```$kind\n$raw\n```\n", "fence.md", 1, mut issues)
+    if !issues.is_empty() { fail ichor.Invalid { message: ichor.report(move issues) } }
+    doc.html
+}
+
+test "typed printing card validates every measurement and escapes notes" {
+    let raw = "printer: Prusa CORE One\nmaterial: PETG\nnozzle_mm: 0.4\nlayer_height_mm: 0.2\ninfill_percent: 15\nprint_time: 2h 14m\nfilament_g: 48\nnotes: A < B & C"
+    let html = fence("print-spec", raw)?
+    assert html.contains("<dt>Nozzle</dt><dd>0.4 mm</dd>")
+    assert html.contains("<dt>Infill</dt><dd>15%</dd>")
+    assert html.contains("<dd>48 g</dd></div></dl><p class=\"spec-notes\">A &lt; B &amp; C</p></aside>\n")
+    for val in ["-1", "0", ".inf", ".nan", "false", "abc", "\"0.4\""] {
+        assert (try fence("print-spec", raw.replace("0.4", val))).is_err()
+    }
+    assert (try fence("print-spec", raw.replace("15", "101"))).is_err()
+    assert (try fence("print-spec", "$raw\n---\nx: 2")).is_err()
+    assert (try fence("print-spec", "$raw\nmaterial: PLA")).is_err()
+    assert fence("print-spec", raw.replace("0.4", "12.345678"))?.contains("<dd>12.3457 mm</dd>")
+    assert fence("print-spec", raw.replace("0.4", "0.00001234"))?.contains("<dd>1.234e-05 mm</dd>")
+}
+
+test "VLANs validate IDs before conversion and share optional columns" {
+    let row = "- id: 10\n  name: IoT\n  subnet: 10.0.0.0/24"
+    let html = fence("vlan-table", "$row\n  purpose: Printers & sensors\n$row\n  gateway: 10.0.0.1")?
+    assert html.contains("<th>Gateway</th><th>Purpose</th>")
+    assert html.contains("<td><code>—</code></td><td>Printers &amp; sensors</td>")
+    assert html.contains("<td><code>10.0.0.1</code></td><td></td>")
+    for val in ["1e22", "-1e22", ".inf", ".nan", "10.5", "0", "4095", "\"12\""] {
+        assert (try fence("vlan-table", row.replace("id: 10", "id: $val"))).is_err()
+    }
+    assert (try fence("vlan-table", "$row\n---\n$row")).is_err()
+    assert (try fence("vlan-table", "[]")).is_err()
+}

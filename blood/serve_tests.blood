@@ -1,0 +1,45 @@
+namespace bitz
+
+priv layer TestListener: Listener {
+    fn start(root: str, port: u16) fails { ichor.Invalid, std.sys.IoError } {
+        assert (root == "pages" && port == 3000) || (root == "preview" && port == 8080)
+    }
+}
+
+test "serve only opens a listener for a bitz output and valid port" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, TestListener } {
+        example_site()?
+        assert cli(["serve", "-help"]) == 0
+        assert cli(["serve"]) == 1
+        assert cli(["serve", "-output", "content"]) == 1
+        assert cli(["build"]) == 0
+        assert cli(["serve"]) == 0
+        assert cli(["serve", "-port", "-1"]) == 1
+        assert cli(["serve", "-port", "65536"]) == 1
+        assert cli(["serve", "-drafts"]) == 1
+        assert cli(["build", "-output", "preview", "-drafts"]) == 0
+        assert cli(["serve", "-output", "preview", "-port", "8080"]) == 0
+        provide { PreviewFiles("pages"), PreviewHttp(3000) } {
+            let host = "Host: localhost:3000"
+            let home = http.call(.Get, "/", host)
+            assert home.status == 200
+            assert home.header("Cache-Control") == .Some("no-store")
+            assert http.call(.Get, "/", "Host: example.org:3000").status == 403
+            assert http.call(.Get, "/blog?sort=new", host).header("Location") == .Some("/blog/?sort=new")
+            assert http.call(.Head, "/rss.xml", host).status == 200
+            assert http.call(.Get, "/.bitz-output", host).status == 400
+            assert http.call(.Post, "/", host).status == 405
+            assert http.call(.Get, "/missing", host).status == 404
+
+            // The directory can be replaced while the listener is running.
+            std.sys.Fs.rename("pages", "saved")?
+            std.sys.Fs.make_dir_all("pages")?
+            std.sys.write_text("pages/index.html", "unrelated files")?
+            std.sys.write_text("pages/.bitz-output", STAMP.replace("bitz", "fake"))?
+            assert http.call(.Get, "/", host).status == 404
+            std.sys.Fs.remove_tree("pages")?
+            std.sys.Fs.rename("saved", "pages")?
+            assert http.call(.Get, "/", host).status == 200
+        }
+    }
+}

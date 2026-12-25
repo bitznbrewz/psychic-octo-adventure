@@ -1,0 +1,76 @@
+namespace bitz
+
+// CLI tests can check the output and port without opening a socket.
+priv service Listener {
+    fn start(root: str, port: u16) fails { ichor.Invalid, std.sys.IoError }
+}
+
+priv fn preview(output: str, raw_port: str) -> str needs { std.sys.Fs, Listener } fails { ichor.Invalid, std.sys.IoError } {
+    let port = ichor.preview.port(raw_port)?
+    let root = require_directory(output) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail ichor.Invalid { message: "no site at '$output'. Run bitz build first." }
+        _ => ?
+    }
+    if !has_output_marker(root)? {
+        fail ichor.Invalid { message: "expected a bitz build at '$output'. Run bitz build first." }
+    }
+    Listener.start(root, port)?
+    "Stopped preview"
+}
+
+priv layer PreviewFiles(move root: str): ichor.preview.Files needs { std.sys.Fs } {
+    fn read(path: str) -> Option<Vec<u8>> {
+        // Treat rejected paths and unreadable files as absent. Never echo
+        // local filesystem paths or error details in the HTTP response.
+        let bytes = try {
+            // Builds replace this directory. Stop exposing files if an
+            // unrelated directory takes its place while we are listening.
+            if !has_output_marker(root)? { return .None }
+            read_file(std.path.join(root, path))?
+        } catch {
+            ichor.Invalid { .. } => return .None
+            std.sys.IoError { .. } => return .None
+        }
+        .Some(std.bytes.Bytes.into_vec(move bytes))
+    }
+}
+
+priv layer PreviewHttp(port: u16): http.App needs { ichor.preview.Files } {
+    fn routes(mut _builder: http.RouterBuilder) fails { http.RouteConflict } {}
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if !(req.method() is .Get | .Head) { return http.Response.wrong_method("GET, HEAD") }
+        let path = std.text.from_utf8_slice(req.path()) catch { std.Malformed { .. } => return http.Response.status(400) }
+        let query = std.text.from_utf8_slice(req.query()) catch { std.Malformed { .. } => return http.Response.status(400) }
+        let result = ichor.preview.serve(ichor.preview.Request { host: req.header("Host") ?? "", port, path, query })
+        let response = http.Response.bytes(result.status, std.mem.take(mut result.body))
+            .with_content_type(result.content_type)
+            .with_header("Cache-Control", "no-store")
+            .with_header("X-Content-Type-Options", "nosniff")
+        if !result.location.is_empty() { response = response.with_header("Location", result.location) }
+        response
+    }
+}
+
+priv layer LocalServer: Listener needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    fn start(root: str, port: u16) fails { ichor.Invalid, std.sys.IoError } {
+        let listener = http.listen(port) catch {
+            std.sys.IoError { kind, .. } => fail ichor.Invalid {
+                message: "could not listen on 127.0.0.1:$port (${kind.message()}). Try a different port."
+            }
+        }
+        defer std.sys.Net.close_quiet(move listener)
+        let actual = std.sys.Net.local_port(listener)?
+        let options = http.ServeOptions {
+            max_conns: 64
+            config: http.Config { max_body: 0, idle_ms: 10000, max_requests: 100 }
+        }
+        std.sys.Stdio.write_out("Serving $root at http://127.0.0.1:$actual/ (Ctrl-C to stop)\n")?
+        provide { PreviewFiles(root.clone()), PreviewHttp(actual) } {
+            http.serve_on(listener, options, |_ms: u64| -> http.TickAction { .Continue }) catch {
+                std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+                _ => fail ichor.Invalid { message: "invalid preview routes" }
+            }
+        }
+    }
+}

@@ -1,0 +1,18 @@
+namespace bitz
+
+test "heading punctuation, case folding, reserved and overlapping IDs" {
+    let issues: Vec<ichor.Diagnostic> = []
+    let raw = "## Features / Promises\n## CAFÉ Straße + ⚡ Σς İ\n## !!!\n## Main\n## Theme-toggle\n## Orrery-canvas\n## Orrery-portal\n## Foo\n## Foo\n## Foo-2\n## Foo\n\nNote[^Foo].\n\n[^Foo]: Body."
+    let doc = markdown(raw, "p", 1, mut issues)
+    assert issues.is_empty()
+    let expected: Vec<str> = [
+        "features--promises", "café-strasse---σσ-i\u{307}", "section", "main-2",
+        "theme-toggle-2", "orrery-canvas-2", "orrery-portal-2", "foo", "foo-2", "foo-2-2", "foo-3"
+    ]
+    assert doc.headings.len() == expected.len()
+    for id in expected {
+        assert doc.headings.contains(id)
+        assert doc.html.contains("<h2 id=\"$id\">")
+    }
+    assert doc.ids.contains("fn-foo")
+}

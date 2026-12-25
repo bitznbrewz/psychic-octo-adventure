@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <!-- Mirror one scalloped wing around the little vampire's face. -->
+    <g id="wing">
+      <path fill="#4f1834" d="M5 2h10v1h5v2h4v2h3v3h4v8h-2v3h-2v-2h-2v-2h-5v1h-3v-3h-2v-2h-4v1H8v-3h2V9h2V7h-2V5H7V4H5z"/>
+      <path fill="#b42a48" d="M5 1h10v1h5v1h3v2h3v2h2v2h3v6h-2v3h-2v-2h-2v-2h-5v1h-2v-2h-2v-2h-5V9h2V6h-2V4H8V3H5z"/>
+      <path fill="#f54851" d="M5 1h10v1h5v1h3v2h3v2h2v2h2v3h-3v-2h-2V8h-3V6h-3V5h-3V4h-4V3H8V2H5z"/>
+      <path fill="#ff8a68" d="M6 1h9v1H6zm9 1h4v1h-4zm6 2h2v1h-2zm5 3h1v1h-1z"/>
+      <path fill="#791936" d="M14 5h2v1h2v2h2v5h-1v-3h-2V8h-2V7h-1zm8 3h2v2h2v4h-1v-2h-2v-2h-1z"/>
+    </g>
+    <symbol id="bat" viewBox="0 0 68 26">
+      <use href="#wing"/>
+      <use href="#wing" transform="translate(68) scale(-1 1)"/>
+      <path fill="#dc3450" d="M28 4h2v2h2v2h4V6h2V4h2v9h-1v4h-2v3h-2v3h-2v-3h-2v-3h-2v-4h-1z"/>
+      <path fill="#2c122a" d="M29 7h1v2h2v1h4V9h2V7h1v6h-1v3h-2v2h-1v2h-2v-2h-1v-2h-2v-3h-1z"/>
+      <path fill="#ffb176" d="M31 12h2v2h-2zm4 0h2v2h-2z"/>
+      <path fill="#fff0d7" d="M32 15h1v2h-1zm3 0h1v2h-1z"/>
+      <path fill="#ff655d" d="M33 24h2v2h-2zM2 11h1v2h2v1H3v2H2v-2H0v-1h2zm63 0h1v2h2v1h-2v2h-1v-2h-2v-1h2z"/>
+    </symbol>
+    <symbol id="tower" viewBox="0 0 16 16">
+      <path fill="currentColor" fill-rule="evenodd" d="M7 0h2v2h1v2h1v2H5V4h1V2h1zM0 5h2v2h1V5h1v3h2V7h4v1h2V5h1v2h1V5h2v5h-1v4h1v1H0v-1h1v-4H0zm7 5v1H6v4h4v-4H9v-1z"/>
+    </symbol>
+    <symbol id="book" viewBox="0 0 16 16">
+      <path fill="currentColor" d="M0 3h2v9h4v1h4v-1h4V3h2v11h-6v1H6v-1H0zm3-1h3v1h1v8H6v-1H3zm7 0h3v8h-3v1H9V3h1z"/>
+    </symbol>
+    <symbol id="tag" viewBox="0 0 16 16">
+      <path fill="currentColor" fill-rule="evenodd" d="M8 1h7v7h-1v1h-1v1h-1v1h-1v1h-1v1H9v1H8v1H6v-1H5v-1H4v-1H3v-1H2v-1H1V8h1V7h1V6h1V5h1V4h1V3h1V2h1zm2 2v3h3V3z"/>
+    </symbol>
+    <symbol id="feed" viewBox="0 0 16 16">
+      <path fill="currentColor" d="M1 1h5v1h3v1h2v2h2v2h1v3h1v5h-2v-4h-1V8h-1V6H9V5H8V4H5V3H1zm0 5h4v1h2v1h1v1h1v2h1v4H8v-3H7v-2H6V9H4V8H1zm0 6h3v3H1z"/>
+    </symbol>
+    <symbol id="gem" viewBox="0 0 17 21">
+      <path fill="#a73550" d="M8 0h1v4h1v2h2v2h2v2h3v1h-3v2h-2v2h-2v2H9v4H8v-4H7v-2H5v-2H3v-2H0v-1h3V8h2V6h2V4h1z"/>
+      <path fill="#ff7267" d="M8 5h1v2h2v2h2v3h-2v2H9v2H8v-2H6v-2H4V9h2V7h2z"/>
+      <path fill="#fff2d4" d="M8 8h1v2h1v1H9v2H8v-2H7v-1h1z"/>
+    </symbol>
+    <symbol id="arrow" viewBox="0 0 24 14">
+      <path fill="currentColor" d="M15 0h2v2h2v2h2v2h3v2h-3v2h-2v2h-2v2h-2v-2h1v-2h2V8H5V6h13V4h-2V2h-1zM0 6h3v2H0z"/>
+    </symbol>
+    <symbol id="out" viewBox="0 0 10 10">
+      <path fill="currentColor" d="M3 0h7v7H8V4H7v1H6v1H5v1H4v1H3v1H2v1H0V8h1V7h1V6h1V5h1V4h1V3h1V2H3z"/>
+    </symbol>
+    <symbol id="flourish" viewBox="0 0 39 15">
+      <path fill="#a5364b" d="M0 7h7V6h4V5h2v2h-2v2H7V8H0zm39 0h-7V6h-4V5h-2v2h2v2h4V8h7z"/>
+      <use href="#gem" x="13" width="13" height="15"/>
+    </symbol>
+    <!-- The book's binding, fore-edge, parchment and stitching share a fold at x=39. -->
+    <g id="leaf">
+      <path fill="#35182b" d="M39 39H8v5H7v5H5v6H3v6H1v8h30v2h4v2h4z"/>
+      <path fill="#8d2540" d="M39 42H9v4H8v5H6v5H4v6H2v5h29v1h4v2h4z"/>
+      <path fill="#d6514b" d="M2 63h3v2h23v1h4v1h3v1h-4v-1H2z"/>
+      <path fill="#ec9e59" d="M3 61h2v4h3v2H3zm27 5h3v1h2v1h-2v-1h-3z"/>
+      <path fill="#6e3741" d="M39 39H10v5H9v5H7v6H5v6H4v3h11v-1h12v1h5v1h3v2h4z"/>
+      <path fill="#b5674e" d="M39 39H11v5H9v5H8v6H6v5H5v3h6v-1h17v1h5v1h3v1h3z"/>
+      <path fill="#e7a768" d="M6 59h4v-1h18v1h5v1h3v1h2v2h-4v-1h-5v-1H11v1H6z"/>
+      <path fill="#945153" d="M10 34h4v-1h5v-1h8v1h5v1h3v1h2v1h2v27h-3v-2h-4v-1h-5v-1H12v1H6v-5h1v-5h1v-5h1v-6h1z"/>
+      <path fill="#e2a974" d="M11 33h4v-1h5v-1h8v1h4v1h3v1h2v2h2v26h-2v-2h-3v-1h-5v-1H13v1H7v-5h1v-5h1v-5h1v-6h1z"/>
+      <path fill="#f7d492" d="M12 34h4v-1h5v-1h7v1h4v1h2v1h2v23h-3v-1h-5v-1H15v1H8v-3h1v-5h1v-5h1v-6h1z"/>
+      <path fill="#ffedbb" d="M13 33h3v-1h4v-1h9v1h3v1H21v1h-5v1h-3zm-5 23h6v-1h11v1H15v1H8z"/>
+      <path fill="#bd7557" d="M37 37h1v22h-1zm-3 21h3v1h-3z"/>
+    </g>
+    <symbol id="candlelight" viewBox="0 0 104 78">
+      <path fill="#1a1021" d="M4 66h8v-4h38v-5h44v2h6v3h-5v2H82v2h5v2h-8v2H55v2H8v-1H3v-2H0v-2h4z"/>
+      <path fill="#452036" d="M9 71h18v1H9zm57-9h30v1H66zm11 3h9v1h-9zm-23 5h11v1H54z"/>
+      <!-- Brass saucer with a loop handle. -->
+      <path fill="#59283b" fill-rule="evenodd" d="M57 47h30v-4h3v-2h7v2h3v3h1v5h-2v2h-2v2h-6v2h-6v2h5v3H66v-4h2v-3h-5v-2h-4v-3h-2zm35-2v2h-1v5h5v-2h1v-4h-1v-1z"/>
+      <path fill="#af5b42" d="M88 47v-3h2v-2h7v2h2v2h1v4h-2v2h-2v1h-3v-1h3v-2h1v-4h-1v-2h-5v3zM58 48h35v2h-2v3h-3v2h-4v1H69v-1h-5v-2h-3v-2h-3zm11 10h15v1h4v2H67v-2h2z"/>
+      <path fill="#eea059" d="M60 48h32v2H60zm5 4h6v1h8v2h-9v-1h-5zm7 6h6v2h-6zm18-15h6v1h-6zm7 1h1v2h-1z"/>
+      <path fill="#ffda8d" d="M63 48h9v1h-9zm26-3h1v2h-1zm3-3h4v1h-4z"/>
+      <!-- Wax, wick and flame. -->
+      <path fill="#854049" d="M66 22h3v-2h12v1h3v19h-1v6h3v2H64v-2h2z"/>
+      <path fill="#d88759" d="M67 22h3v-1h11v1h2v16h-1v9H66v-2h1z"/>
+      <path fill="#f8bb72" d="M68 23h11v21h2v2H67v-5h1z"/>
+      <path fill="#fee3a3" d="M69 25h4v20h-5v-2h1zm6 13h1v6h-1z"/>
+      <path fill="#bc6547" d="M68 24h14v4h-2v5h-1v-1h-1v-5h-3v8h-2v-2h-1v-6h-4z"/>
+      <path fill="#ffe7a7" d="M66 22h3v-2h12v1h2v6h-1v2h-2v-4h-3v-1h-2v7h-1v2h-2v-2h-1v-6h-2v2h-3z"/>
+      <path fill="#fffbcb" d="M67 22h4v1h-4zm5 3h1v5h-1zm7-4h3v1h-3z"/>
+      <path fill="#ea8947" d="M71 21h8v2h-8z"/>
+      <path fill="#5a2340" d="M74 17h2v5h-2z"/>
+      <path fill="#ec4734" d="M77 2h1v6h1v3h2v6h-2v2h-8v-2h-2v-5h2V9h2V7h2V4h2z"/>
+      <path fill="#ff9240" d="M76 5h1v5h1v2h1v5h-2v2h-5v-2h-1v-5h2V9h2V7h1z"/>
+      <path fill="#ffe16a" d="M75 9h1v3h1v2h1v3h-1v1h-5v-5h2v-2h1z"/>
+      <path fill="#fffad5" d="M75 12h1v2h1v3h-1v1h-3v-3h1v-2h1z"/>
+      <use href="#leaf"/>
+      <use href="#leaf" transform="translate(78) scale(-1 1)"/>
+      <path fill="#85474b" d="M38 37h2v25h-2zm0 29h2v4h-2z"/>
+      <!-- Inked lines, illuminated initial and silk bookmark. -->
+      <path fill="#a45148" d="M15 38h6v6h-6zm8 0h6v1h-6zm6 1h3v1h-3zm-6 2h5v1h-5zm6 1h4v1h-4zm-7 2h6v1h-6zm7 1h3v1h-3zm-15 2h9v1h-9zm10 0h4v1h-4zm4 1h4v1h-4zm-15 2h5v1h-5zm6 0h9v1h-9zm9 1h3v1h-3zm-15 2h12v1H13z"/>
+      <path fill="#ffcf86" d="M17 39h2v1h1v2h-1v1h-2v-1h-1v-2h1z"/>
+      <path fill="#ae6651" d="M45 39h4v1h-4zm4-1h8v1h-8zm9 0h5v1h-5zm-13 4h4v1h-4zm4-1h6v1h-6zm7 0h8v1h-8zm-11 4h3v1h-3zm3-1h10v1H48zm11 0h4v1h-4zm-14 4h4v1h-4zm4-1h5v1h-5zm6 0h8v1h-8zm-10 4h4v1h-4zm4-1h10v1H49zm-4 4h4v1h-4zm4-1h4v1h-4z"/>
+      <path fill="#761e3c" d="M49 59h6v3h1v4h1v5h1v5h-2v-2h-2v-1h-1v2h-2v2h-2v-5h-1v-8h1z"/>
+      <path fill="#d83148" d="M49 59h5v5h1v4h1v5h-1v-1h-2v-1h-1v2h-2v-4h-1z"/>
+      <path fill="#ff6258" d="M49 59h4v1h-4zm1 2h1v8h-1z"/>
+      <path fill="#f59b69" d="M30 16h1v3h2v1h-2v3h-1v-3h-2v-1h2zm60 9h1v2h2v1h-2v2h-1v-2h-2v-1h2zM58 8h1v1h-1z"/>
+      <path fill="#b9434e" d="M15 24h2v2h-2zm35-3h2v2h-2zm37-9h1v2h-1zm10 23h1v1h-1z"/>
+    </symbol>
+    <symbol id="sun" viewBox="0 0 16 16">
+      <path fill="currentColor" fill-rule="evenodd" d="M7 0h2v3H7zM7 13h2v3H7zM0 7h3v2H0zM13 7h3v2h-3zM2 2h2v2H2zM12 2h2v2h-2zM2 12h2v2H2zM12 12h2v2h-2zM6 4h4v2h2v4h-2v2H6v-2H4V6h2z"/>
+    </symbol>
+    <symbol id="moon" viewBox="0 0 16 16">
+      <path fill="currentColor" d="M6 1h3v1H7v2H6v4h2v2h4V9h2V7h1v4h-1v2h-2v1h-2v1H6v-1H4v-1H3v-2H2V5h1V3h1V2h2zM12 1h1v2h2v1h-2v2h-1V4h-2V3h2z"/>
+    </symbol>
+  </defs>
+</svg>

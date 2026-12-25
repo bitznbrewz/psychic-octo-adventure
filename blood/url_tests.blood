@@ -1,0 +1,33 @@
+namespace bitz
+
+test "HTTP authorities require valid labels, addresses, ports and no credentials" {
+    for s in [
+        "https://example.org/path?a=1", "https://127.0.0.1:8080/ok", "https://[::1]/ok",
+        "https://0xdeadbeef.dev", "http://localhost", "HTTP://[::ffff:192.0.2.1]:8080",
+        "https://[1:2:3:4:5:6:7:8]", "http://[::]", "https://example.org:65535"
+    ] {
+        assert (try ichor.links.parse_url(s)).is_ok()
+    }
+    for s in [
+        "https://[:::]", "https://[1::2::3]", "https://999.999.999.999", "https://1.2.3",
+        "https://0x100000000", "https://example.0xff", "https://bad host/path",
+        "https://example.org:abc", "https://example.org:65536", "https://user:pass@example.org",
+        "ftp://example.org", "https://", "https:/bad", "https://a:", "https://foo.:4",
+        "https://example.org:0", "https://[1:2:3:4:5:6:7:8::]", "http://x..y",
+        "http://[::1]bad", "http://127.0.0.01", "http://-bad", "http://bad-",
+        "http://[::ffff:1.2.3.4:1]", "http://[::1", "http://a:2:3"
+    ] {
+        assert (try ichor.links.parse_url(s)).is_err()
+    }
+    assert ichor.links.parse_url("HTTPS://A.org:443/?x")?.origin == ichor.links.parse_url("https://a.org")?.origin
+}
+
+test "asset names and destinations use distinct percent-encoding rules" {
+    assert static_href("a%20b.png") == "/a%2520b.png"
+    assert static_href("img/é & b.png") == "/img/%C3%A9%20&%20b.png"
+    assert ichor.markdown_href("/é?a=%20&b=2#ok") == "/%C3%A9?a=%20&amp;b=2#ok"
+    assert ichor.markdown_href("FiLe:///") == ""
+    assert ichor.markdown_href("data:image/png;base64,abc") == "data:image/png;base64,abc"
+    assert !ichor.safe_data("data:image/PNG;base64,abc")
+    assert !ichor.safe_data("data:image/png;base64")
+}

@@ -1,0 +1,68 @@
+namespace bitz
+
+priv fn run(args: Args) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Listener } fails { ichor.Invalid, std.sys.IoError } {
+    let paths = Paths {
+        config: args.flags.get("-config") ?? "site.sexp"
+        content: args.flags.get("-content") ?? "content"
+        assets: args.flags.get("-public") ?? "public"
+        output: args.flags.get("-output") ?? "pages"
+    }
+    let drafts = args.flags.contains("-drafts")
+    match args.command {
+        "check" => {
+            let site = check_site(paths, drafts)?
+            "Check passed ${summary_text(site.summary)}"
+        }
+        "build" => {
+            let result = build_site(paths, drafts, args.flags.contains("-force"))?
+            if result.warning is .Some(msg) { std.sys.Stdio.eprintln("Warning: $msg") }
+            "Built site into ${paths.output} ${summary_text(result.summary)}"
+        }
+        "serve" => preview(paths.output, args.flags.get("-port") ?? "3000")?
+        "new" => scaffold(args, paths.content)?
+        "version" => VERSION
+        _ => {
+            let out = usage(args.operand ?? "")
+            if args.flags.contains("-flags") && args.operand.is_none() {
+                for topic in ["build", "check", "new", "serve"] { out.push("\n\n${usage(topic)}") }
+            }
+            out
+        }
+    }
+}
+
+priv fn cli(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Listener } {
+    let args = parse_args(argv) catch {
+        ichor.Invalid { message } => {
+            std.sys.Stdio.eprintln("Error parsing command line:\n$message")
+            return 1
+        }
+    }
+    let prefix = match args.command {
+        "check" => "Check failed"
+        "build" => "Build failed"
+        "serve" => "Preview failed"
+        "new" => "Failed to scaffold post"
+        _ => "bitz"
+    }
+    try {
+        let result = run(args)?
+        std.sys.Stdio.write_out("$result\n")?
+        0
+    } catch {
+        ichor.Invalid { message } => {
+            std.sys.Stdio.eprintln("$prefix:\n$message")
+            1
+        }
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("$prefix:\n$path: ${kind.message()}")
+            1
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, LocalServer } {
+        cli(std.os.args())
+    }
+}

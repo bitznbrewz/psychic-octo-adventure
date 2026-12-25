@@ -1,0 +1,109 @@
+namespace bitz
+
+priv fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { ichor.Invalid, std.sys.IoError } {
+    no_symlinks(path)?
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+priv fn sibling(dest: str, staging: bool) -> str needs { std.sys.Fs } fails { ichor.Invalid, std.sys.IoError } {
+    let parent = parent_dir(dest)
+    let name = std.path.file_name(dest) ?? "site"
+    let kind = if staging { "staging" } else { "backup" }
+    let (pid, nonce) = std.sys.Fs.temp_seed(name)
+    for attempt in 0..65 {
+        let path = std.path.join(parent, ".bitz-$kind-$name.$pid.$nonce.$attempt")
+        if staging {
+            std.sys.Fs.create_dir_mode(path, 493) catch {
+                std.sys.IoError { kind: .Exists, .. } => continue
+                _ => ?
+            }
+            return path
+        }
+        if !std.sys.Fs.exists(path)? { return path }
+    }
+    fail ichor.Invalid { message: "failed to allocate unique sibling $kind path" }
+}
+
+priv fn stage(site: ichor.Plan, assets: str, dir: str) needs { std.sys.Fs } fails { ichor.Invalid, std.sys.IoError } {
+    for file in site.files {
+        let dest = std.path.join(dir, file.path)
+        std.sys.Fs.make_dir_all(parent_dir(dest))?
+        match file.data {
+            .Generated(text) => write_new(dest, text)?
+            .Binary(bytes) => write_new(dest, bytes)?
+            .Asset => {
+                let source = std.path.join(assets, file.path)
+                no_symlinks(source)?
+                no_symlinks(dest)?
+                let _ = std.sys.Fs.copy_file_with(source, dest, std.sys.CopyOptions {
+                    overwrite: .FailIfExists, mode: .Default
+                })?
+            }
+        }
+    }
+    write_new(std.path.join(dir, MARKER), STAMP)?
+}
+
+priv fn cleanup_staging(path: str) needs { std.sys.Fs } {
+    // Preserve the primary failure when an incomplete stage is inaccessible.
+    std.sys.Fs.remove_tree(path) catch { std.sys.IoError { .. } => return }
+}
+
+priv fn swap(staging: str, dest: str, backup: str) needs { std.sys.Fs } fails { ichor.Invalid, std.sys.IoError } {
+    std.sys.Fs.rename(dest, backup)?
+    std.sys.Fs.rename(staging, dest) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.rename(backup, dest) catch {
+                std.sys.IoError { kind: rollback, .. } =>
+                    fail ichor.Invalid { message: "CRITICAL: failed to publish and restore previous site. Backup at $backup: ${rollback.message()}" }
+            }
+            fail ichor.Invalid { message: "failed to swap staged output into place (previous site restored): ${kind.message()}" }
+        }
+    }
+}
+
+// A cleanup failure after the swap is a warning, since the new site is live.
+priv fn publish(site: ichor.Plan, paths: Paths, force: bool) -> Option<str> needs { std.sys.Fs } fails { ichor.Invalid, std.sys.IoError } {
+    // Validate the entire plan before acquiring the lock or creating files.
+    ichor.validate_outputs(site.files)?
+    for file in site.files {
+        let lower = std.text.ascii_lower_str(file.path)
+        if lower == MARKER || lower.starts_with("$MARKER/") {
+            fail ichor.Invalid { message: "reserved output path: ${file.path}" }
+        }
+    }
+    let dest = destination(paths)?
+    let lock = std.path.join(parent_dir(dest), LOCK_NAME)
+    std.sys.Fs.create_dir_mode(lock, 448) catch {
+        std.sys.IoError { kind: .Exists, .. } => fail ichor.Invalid { message: "another bitz publish is already running in this directory (or stale lock exists): $lock" }
+        _ => ?
+    }
+    defer std.sys.Fs.remove(lock)?
+    let replace = owned_destination(dest, force)?
+    let staging = sibling(dest, true)?
+    errdefer cleanup_staging(staging)
+    stage(site, paths.assets, staging)?
+    if !replace {
+        std.sys.Fs.rename(staging, dest)?
+        return .None
+    }
+    let backup = sibling(dest, false)?
+    swap(staging, dest, backup)?
+    std.sys.Fs.remove_tree(backup) catch {
+        std.sys.IoError { kind, .. } => return .Some("published site successfully, but failed to clean up backup directory $backup: ${kind.message()}")
+    }
+    .None
+}
+
+priv struct Build {
+    summary: ichor.Summary
+    warning: Option<str>
+}
+
+priv fn build_site(paths: Paths, drafts: bool, force: bool) -> Build needs { std.sys.Fs } fails { ichor.Invalid, std.sys.IoError } {
+    let site = check_site(paths, drafts)?
+    let warning = publish(site, paths, force)?
+    Build { summary: site.summary, warning }
+}

@@ -1,0 +1,132 @@
+namespace bitz
+
+// The archive and each tag can feature a different first post. Prepare the
+// links and descriptions once, then reuse them in either layout.
+priv struct Listing {
+    date: str
+    link: str
+    details: str
+    action: str
+}
+
+priv struct Directory {
+    rows: Vec<Listing>
+    tags: Vec<str>
+    by_tag: Map<str, Vec<u64>>
+}
+
+priv fn list_item(p: Post) -> Listing {
+    let date = time_tag(p.date, "entry")
+    let title = ichor.escape_text(p.title)
+    if p.external_url.is_empty() {
+        let url = "/blog/${p.slug}/"
+        let link = "<a href=\"$url\" class=\"entry-link\">$title</a>"
+        let details = ""
+        if !p.description.is_empty() {
+            details.push("<p class=\"summary\">${ichor.escape_text(p.description)}</p>")
+        }
+        details.push(tag_pills(p.tags))
+        let action = "<a href=\"$url\" class=\"action\">Read post${icon("arrow")}</a>"
+        return Listing { date, link, details, action }
+    }
+    let url = ichor.escape_attr(p.external_url)
+    let link = "<a href=\"$url\" class=\"entry-link external-link\"$BLANK>$title${icon("out")}"
+    link.push(r#"<span class="sr-only"> (external link)</span></a>"#)
+    let details = tag_pills(p.tags)
+    let action = "<a href=\"$url\" class=\"action\"$BLANK>Visit site${icon("out")}</a>"
+    Listing { date, link, details, action }
+}
+
+priv fn directory(posts: Vec<Post>) -> Directory {
+    let by_tag: Map<str, Vec<u64>> = Map.new()
+    let rows: Vec<Listing> = []
+    for i in 0..posts.len() {
+        rows.push(list_item(posts[i]))
+        for tag in posts[i].tags { by_tag.push_entry(tag.clone(), i) }
+    }
+    let tags = by_tag.keys()
+    tags.sort()
+    Directory { rows, tags, by_tag }
+}
+
+priv fn featured(label: str, row: Listing, home: bool = false) -> str {
+    let h = if home { "h3" } else { "h2" }
+    let out = heading(label, row.date, home)
+    out.push("<article class=\"spread\"><div><$h class=\"headline\">${row.link}</$h>")
+    out.push(row.details)
+    out.push(row.action)
+    out.push("</div>${still_life()}</article>")
+    out
+}
+
+priv fn older(mut out: str, row: Listing) {
+    out.push("<article class=\"entry\">${row.date}<h2 class=\"headline\">${row.link}</h2>")
+    out.push(row.details)
+    out.push("</article>")
+}
+
+priv fn home_page(c: Config, dir: Directory) -> str {
+    let out = "<section>"
+    if dir.rows.is_empty() {
+        out.push(empty_state("No published posts yet."))
+    } else {
+        out.push(featured("Latest post", dir.rows[0], true))
+    }
+    out.push("</section>")
+    page_shell(c, Head {
+        title: c.title.clone(), description: c.description.clone()
+        canonical: "${c.base}/", active: "/"
+    }, out)
+}
+
+priv fn blog_page(c: Config, dir: Directory) -> str {
+    let out = "<section>"
+    if dir.rows.is_empty() {
+        out.push(heading("Blog"))
+        out.push(empty_state("No published posts yet."))
+    } else {
+        out.push(featured("Blog", dir.rows[0]))
+        for i in 1..dir.rows.len() { older(mut out, dir.rows[i]) }
+    }
+    out.push("</section>")
+    page_shell(c, Head {
+        title: "Blog | ${c.title}", description: c.description.clone()
+        canonical: "${c.base}/blog/", active: "/blog/"
+    }, out)
+}
+
+priv fn tag_index(c: Config, dir: Directory) -> str {
+    let out = "<section>${heading("Tags")}"
+    if dir.tags.is_empty() {
+        out.push(empty_state("No tagged posts yet.", "/blog/", "Browse the blog"))
+    } else {
+        out.push("<ul class=\"tag-directory\">")
+        for tag in dir.tags {
+            let .Some(rows) = dir.by_tag.get_view(tag) else { continue }
+            let n = rows.len()
+            let label = if n == 1 { "1 post" } else { "$n posts" }
+            out.push("<li><a href=\"/tags/$tag/\" class=\"tag-pill tag-pill-large\">#$tag")
+            out.push("<span class=\"tag-count\">$label</span></a></li>")
+        }
+        out.push("</ul>")
+    }
+    out.push("</section>")
+    page_shell(c, Head {
+        title: "Tags | ${c.title}", description: "Topics and tags."
+        canonical: "${c.base}/tags/", active: "/tags/"
+    }, out)
+}
+
+priv fn tag_page(c: Config, dir: Directory, tag: str) -> str {
+    let out = "<section>"
+    if dir.by_tag.get_view(tag) is .Some(rows) {
+        out.push(featured("#$tag", dir.rows[rows[0]]))
+        for i in 1..rows.len() { older(mut out, dir.rows[rows[i]]) }
+    }
+    out.push("</section>")
+    out.push(back_link("/tags/", "All tags"))
+    page_shell(c, Head {
+        title: "#$tag | ${c.title}", description: "Posts tagged #$tag."
+        canonical: "${c.base}/tags/$tag/", active: "/tags/"
+    }, out)
+}

@@ -1,0 +1,68 @@
+namespace bitz
+
+test "check, build and new exercise the complete CLI in memory" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, TestListener } {
+        example_site()?
+        assert cli(["check"]) == 0
+        assert cli(["build", "-output", "pages"]) == 0
+        assert cli(["new", "Core One Setup", "-tags", "3d-printing,ubiquiti,123,true,null", "-date", "2026-12-20"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Check passed (1 posts, 1 articles, 0 tags, 7 generated, 16 assets)\nBuilt site into pages (1 posts, 1 articles, 0 tags, 7 generated, 16 assets)\nCreated content/blog/core-one-setup.md\n"
+        assert cli(["new", "Core One Setup"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("post file already exists")
+        assert std.sys.Fs.read_text("content/blog/core-one-setup.md")?.contains("date: 2026-12-20\n")
+        assert cli(["new", "-slug", "a_b", "Today"]) == 0
+        assert std.sys.Fs.read_text("content/blog/a_b.md")?.contains("date: 1970-01-01\n")
+        assert cli(["ch", "-d"]) == 0
+        assert cli(["new", "bad", "-tags", "a,,b,"]) == 1
+        assert cli(["new", "bad", "-tags", ""]) == 1
+        assert cli(["new", "bad", "-date", "20261220"]) == 1
+        assert cli(["new", "bad", "-date", "12/11/2025"]) == 1
+        assert cli(["new", "bad", "-slug", "../bad"]) == 1
+        assert !(std.sys.Fs.exists("content/blog/bad.md")?)
+        std.sys.write_text("content/blog/broken_link.md", sample_post("broken", "", "\n[no](/blog/nope/)").text)?
+        assert cli(["check"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("content/blog/broken_link.md:7 [link]: unknown internal destination")
+    }
+}
+
+test "Ichor heading links and typed draft flags survive a complete CLI build" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, TestListener } {
+        example_site()?
+        let body = "## Main\n\n## A & \"B\"\n\n[Article](#main-2) [Page](#main) [Home](/#orrery-portal)"
+        let post = sample_post("typed", "description: !!str true\n", body)
+        std.sys.write_text(post.path, post.text)?
+        assert cli(["build"]) == 0
+        let html = std.sys.Fs.read_text("pages/blog/typed/index.html")?
+        assert html.contains("<h2 id=\"main-2\">Main<a class=\"anchor\" aria-label=\"Link to Main\" href=\"#main-2\">#</a></h2>")
+        assert html.contains("aria-label=\"Link to A &amp; &quot;B&quot;\"")
+        assert html.contains("<meta name=\"description\" content=\"true\">")
+        let bad = sample_post("secret_draft", "draft: !!str true\n", "private")
+        std.sys.write_text(bad.path, bad.text)?
+        assert cli(["build"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("secret_draft.md [draft]")
+        assert !(std.sys.Fs.exists("pages/blog/secret_draft/index.html")?)
+        assert std.sys.Fs.read_text("pages/blog/typed/index.html")? == html
+    }
+}
+
+test "double dash ends option parsing even for a title that looks like a flag" {
+    let args = parse_args(["new", "-tags", "compiler", "--", "-O2 vs -O3"])?
+    assert args.operand == .Some("-O2 vs -O3")
+    assert args.flags.lookup("-tags") == .Some("compiler")
+    assert parse_args(["new", "--", "--help"])?.operand == .Some("--help")
+    assert (try parse_args(["new", "--"])).is_err()
+    assert (try parse_args(["new", "--", "Title", "-drafts"])).is_err()
+    assert (try parse_args(["build", "--", "-force"])).is_err()
+}
+
+test "bad CLI options are rejected before writing" {
+    assert (try parse_args([])).is_err()
+    assert (try parse_args(["new"])).is_err()
+    assert (try parse_args(["check", "-output", "out"])).is_err()
+    assert (try parse_args(["build", "-drafts", "-drafts"])).is_err()
+    assert (try parse_args(["check", "-c", "path"])).is_err()
+    assert (try parse_args(["build", "-public"])).is_err()
+    assert (try parse_args(["new", "title", "extra"])).is_err()
+    assert parse_args(["check", "--help"])?.command == "help"
+    assert parse_args(["build", "-config", "s", "-content", "c", "-public", "p", "-o", "o"])?.flags.len() == 4
+}

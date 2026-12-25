@@ -1,0 +1,25 @@
+namespace bitz
+
+priv fn example_site() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("content/blog")?
+    std.sys.Fs.make_dir_all("public/css")?
+    std.sys.Fs.make_dir_all("public/js")?
+    std.sys.Fs.make_dir_all("public/fonts")?
+    std.sys.Fs.make_dir_all("public/images")?
+    std.sys.write_text("site.sexp", SAMPLE_CONFIG)?
+    for file in REQUIRED_ASSETS { std.sys.write_text("public/$file", "static $file")? }
+    std.sys.write_text("content/blog/the_struggle.md", sample_post("the_struggle", "", "Hello").text)?
+    std.sys.write_text("content/blog/secret_draft.md", sample_post("secret_draft", "draft: true\n", "Private").text)?
+}
+
+test "check in MemFs loads only visible assets and writes nothing" {
+    provide { std.sys.MemFs } {
+        example_site()?
+        std.sys.write_text("public/.ignored", "hidden")?
+        std.sys.write_text("content/blog/bak.txt", "ignored")?
+        let p = check_site(Paths {}, false)?
+        assert summary_text(p.summary) == "(1 posts, 1 articles, 0 tags, 7 generated, 16 assets)"
+        assert !(std.sys.Fs.exists("pages")?)
+        assert check_site(Paths {}, true)?.summary.articles == 2
+    }
+}

@@ -1,0 +1,46 @@
+namespace bitz
+
+// The blog requires an explicit choice between a local article and a link.
+priv fn external_flag(doc: ichor.frontmatter.Document) -> bool fails { ichor.Invalid } {
+    if !doc.has("external") { fail ichor.Invalid { message: "missing required field (key external)" } }
+    doc.flag("external")?
+}
+
+priv fn date_field(doc: ichor.frontmatter.Document) -> std.time.Date fails { ichor.Invalid } {
+    iso_date(doc.text("date", true)?)?
+}
+
+priv fn tags_field(doc: ichor.frontmatter.Document) -> Vec<str> fails { ichor.Invalid } {
+    sorted_tags(doc.list("tags")?)?
+}
+
+priv fn url_field(doc: ichor.frontmatter.Document, key: str, required: bool = false) -> str fails { ichor.Invalid } {
+    let s = doc.text(key, required)?
+    if !s.is_empty() { ichor.links.parse_url(s)? }
+    s
+}
+
+priv fn image_field(doc: ichor.frontmatter.Document) -> str fails { ichor.Invalid } {
+    let s = doc.text("ogImagePath")?
+    if s.is_empty() { return "" }
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) == '/' { i += 1 }
+    let path = s[i..s.len()].clone()
+    ichor.validate_path(path)?
+    path
+}
+
+priv fn draft_text(title: str, date: std.time.Date, raw_tags: Vec<str>) -> str fails { ichor.Invalid } {
+    let trimmed = ichor.strip(title)
+    if trimmed.is_empty() { fail ichor.Invalid { message: "post title must not be empty" } }
+    let quoted = ichor.frontmatter.quote(trimmed)?
+    let out = "---\nexternal: false\ndraft: true\ntitle: $quoted\ndescription: \"\"\ndate: ${std.time.format_date(date)}\n"
+    let names: Vec<str> = []
+    for tag in sorted_tags(raw_tags)? { names.push(ichor.frontmatter.quote(tag)?) }
+    if !names.is_empty() {
+        let text = std.text.join(names, ", ")
+        out.push("tags: [$text]\n")
+    }
+    out.push("---\n\nWrite your post here.\n")
+    out
+}

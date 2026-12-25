@@ -1,7 +1,10 @@
-# OCaml / Dune build outputs
-_build/
-pages/
-*.install
+# Generated site and local draft preview
+/pages/
+/pages-blood/
 
 # macOS
 .DS_Store
+
+# Blood incremental store and release executable
+.blood/
+/blood/bitz

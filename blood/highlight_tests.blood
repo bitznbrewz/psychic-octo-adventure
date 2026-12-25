@@ -1,0 +1,15 @@
+namespace bitz
+
+test "site token classes, escaping and nested comments" {
+    assert fence("JavaScript", "let answer = 42 // comment <tag>")? ==
+        "<pre class=\"code-block\" data-lang=\"javascript\"><code class=\"language-javascript\"><span class=\"tok-kw\">let</span> answer = <span class=\"tok-num\">42</span> <span class=\"tok-com\">// comment &lt;tag&gt;</span></code></pre>\n"
+    assert fence("ml", "(* (* *) *) Type")?.contains("(* (* *) *)</span> <span class=\"tok-type\">Type")
+    assert fence("g-code", "G1X10Y-30.5E4F800;go")?.contains(">G1</span><span class=\"tok-type\">X</span><span class=\"tok-num\">10</span><span class=\"tok-type\">Y</span><span class=\"tok-num\">-30.5</span>")
+    assert fence("patch", "+++ a\n+<\n-\n@@")?.contains("+++ a\n<span class=\"tok-add\">+&lt;</span>\n<span class=\"tok-del\">-</span>\n<span class=\"tok-type\">@@")
+    assert fence("json", "{\"x\":-1}")?.contains("tok-key\">&quot;x&quot;</span>:<span class=\"tok-num\">-1")
+    assert fence("yml", "x: true # note")?.contains("tok-key\">x</span>: <span class=\"tok-kw\">true</span> <span class=\"tok-com\"># note")
+    for lang in ["python", "bash", "ts", "javascript", "zsh"] {
+        assert fence(lang, "if 'a' < 3")?.contains("tok-kw\">if</span> <span class=\"tok-str\">&#39;a&#39;</span> &lt;")
+    }
+    assert fence("bad\"", "é <script>")? == "<pre class=\"code-block\"><code>é &lt;script&gt;</code></pre>\n"
+}

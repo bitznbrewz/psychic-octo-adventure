@@ -1,0 +1,50 @@
+namespace bitz
+
+test "Crimson Keep keeps legacy fragments and handles empty listings" {
+    let c = parse_config(SAMPLE_CONFIG)?
+    let dir = directory([])
+    let home = home_page(c, dir)
+    assert home.contains(r#"<h1 class="wordmark">bitznbrewz</h1>"#)
+    assert home.contains(r#"<p class="intro">Periodic word soup</p>"#)
+    assert home.contains(r#"id="orrery-canvas""#)
+    assert home.contains(r#"href="/blog/" id="orrery-portal""#)
+    assert home.contains(r#"href="/" aria-current="page""#)
+    assert !home.contains("Latest post") && home.contains("No published posts yet.")
+    assert blog_page(c, dir).contains("No published posts yet.")
+    assert tag_index(c, dir).contains(r#"href="/blog/" class="action">Browse the blog"#)
+    let missing = not_found_page(c)
+    assert !missing.contains("aria-current") && !missing.contains("orrery-")
+    assert missing.contains(r#"href="/" class="action">Return home"#)
+    for page in [move home, move missing] {
+        assert page.contains(r#"<div class="atmosphere" aria-hidden="true"><span class="embers"></span></div>"#)
+        assert page.contains(r#"href="/images/keep.webp" rel="preload""#)
+        assert page.contains(r#"href="/fonts/keep-title.woff2" rel="preload""#)
+        assert page.contains(r#"href="/images/keep.svg#candlelight""#)
+        assert page.contains(r#"id="theme-toggle""#)
+        assert page.contains("© bitznbrewz")
+    }
+    assert time_tag(iso_date("2026-05-03")?, "entry") == "<time datetime=\"2026-05-03\" class=\"entry-date\">May 3, 2026</time>"
+}
+
+test "article canonical overrides leave the feed permalink unchanged" {
+    let c = parse_config(SAMPLE_CONFIG)?
+    let issues: Vec<ichor.Diagnostic> = []
+    let a = analyze(sample_post("alpha", "tags: [blood, abc]\ncanonicalUrl: https://example.org/post\nogImagePath: /a%20b.png\n", "A & B"), mut issues)
+    assert issues.is_empty()
+    if a.post is .Some(post) && a.content is .Article(art) {
+        let article = article_page(c, post, art)
+        assert article.contains("<link rel=\"canonical\" href=\"https://example.org/post\">")
+        assert article.contains("content=\"https://bitznbrewz.xyz/a%2520b.png\"")
+        assert article.contains("<p>A &amp; B</p>")
+        assert article.contains(r#"<article class="reader">"#)
+        assert article.split("Back to blog").len() == 3
+        let feed = rss(c, [post.clone()])
+        assert feed.contains("<guid isPermaLink=\"true\">https://bitznbrewz.xyz/blog/alpha</guid>")
+        assert feed.contains("<pubDate>Sun, 12 Apr 2026 00:00:00 GMT</pubDate>")
+        let dir = directory([post.clone()])
+        assert home_page(c, dir).contains(r#"href="/blog/alpha/" class="action">Read post"#)
+        assert tag_index(c, dir).contains("#blood<span class=\"tag-count\">1 post</span>")
+        assert tag_page(c, dir, "abc").contains("Post alpha")
+        assert blog_page(c, dir).contains("<a href=\"/tags/abc/\" class=\"tag-pill\">#abc</a>")
+    } else { assert false }
+}

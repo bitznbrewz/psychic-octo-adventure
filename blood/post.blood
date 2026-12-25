@@ -1,0 +1,106 @@
+namespace bitz
+
+// A listing needs complete metadata. Link checking needs far less: preserve
+// an article's body, visibility and known destinations independently.
+priv struct Post {
+    slug: str
+    title: str
+    date: std.time.Date
+    featured: bool
+    tags: Vec<str>
+    external_url: str
+    description: str
+}
+
+priv struct Article {
+    body: ichor.markdown.Document
+    image: str
+    canonical: str
+}
+
+priv enum Content {
+    Unknown
+    External
+    Article(Article)
+}
+
+priv struct Analyzed {
+    path: str
+    slug: str
+    draft: Option<bool> = .None
+    tags: Vec<str> = []
+    post: Option<Post> = .None
+    content: Content = .Unknown
+}
+
+priv fn visible(a: Analyzed, drafts: bool) -> bool {
+    drafts || !(a.draft is .Some(true))
+}
+
+priv fn checkable(a: Analyzed, drafts: bool) -> bool {
+    !a.slug.is_empty() && a.draft.is_some() && visible(a, drafts) && a.content is .Article(_)
+}
+
+priv fn field_result<T>(move result: Result<T, ichor.Invalid>, path: str, field: str, mut issues: Vec<ichor.Diagnostic>) -> Option<T> {
+    match move result {
+        .Ok(v) => .Some(v)
+        .Err(ichor.Invalid { message }) => {
+            ichor.problem(mut issues, path, field, message)
+            .None
+        }
+    }
+}
+
+priv fn analyze(src: ichor.Source, mut issues: Vec<ichor.Diagnostic>) -> Analyzed {
+    let before = issues.len()
+    let path = src.path
+    let slug = if field_result(try ichor.validate_name(src.slug), path, "slug", mut issues).is_some() {
+        src.slug.clone()
+    } else { "" }
+    let a = Analyzed { path: path.clone(), slug }
+    let fm = ichor.frontmatter.parse(src.text) catch {
+        ichor.Invalid { message } => {
+            ichor.problem(mut issues, path, "frontmatter", message)
+            return a
+        }
+    }
+    let title = field_result(try fm.text("title", true), path, "title", mut issues)
+    let date = field_result(try date_field(fm), path, "date", mut issues)
+    a.draft = field_result(try fm.flag("draft"), path, "draft", mut issues)
+    let featured = field_result(try fm.flag("featured"), path, "featured", mut issues)
+    a.tags = field_result(try tags_field(fm), path, "tags", mut issues) ?? []
+    let ext = field_result(try external_flag(fm), path, "external", mut issues)
+    let .Some(external) = ext else { return a }
+    let url = ""
+    let description = ""
+    let image = ""
+    let canonical = ""
+    if external {
+        url = field_result(try url_field(fm, "url", true), path, "url", mut issues) ?? ""
+        a.content = .External
+    } else {
+        description = field_result(try fm.text("description"), path, "description", mut issues) ?? ""
+        image = field_result(try image_field(fm), path, "ogImagePath", mut issues) ?? ""
+        canonical = field_result(try url_field(fm, "canonicalUrl"), path, "canonicalUrl", mut issues) ?? ""
+    }
+    if issues.len() == before && date is .Some(d) {
+        a.post = .Some(Post {
+            slug: a.slug.clone()
+            title: title ?? ""
+            date: d
+            featured: featured ?? false
+            tags: a.tags.clone()
+            external_url: url
+            description
+        })
+    }
+    if !external {
+        let body = markdown(fm.body, path, fm.line, mut issues)
+        a.content = .Article(Article { body, image, canonical })
+    }
+    a
+}
+
+priv fn source(slug: str, move text: str) -> ichor.Source {
+    ichor.Source { path: "content/blog/$slug.md", slug: slug.clone(), text }
+}

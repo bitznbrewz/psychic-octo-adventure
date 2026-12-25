@@ -1,0 +1,134 @@
+namespace bitz
+
+priv fn assets() -> Vec<str> {
+    [name.clone() for name in REQUIRED_ASSETS]
+}
+
+priv fn build_errors(move sources: Vec<ichor.Source>, files: Vec<str>, drafts: bool = false) -> str {
+    try {
+        let c = parse_config(SAMPLE_CONFIG)?
+        let _ = plan(c, move sources, files, drafts)?
+        "no errors"
+    } catch { ichor.Invalid { message } => message.clone() }
+}
+
+test "render plan excludes drafts and sorts and deduplicates tag pages" {
+    let sources: Vec<ichor.Source> = [
+        sample_post("published", "tags: [ubiquiti, 3d-printing, ubiquiti]\n", "[ok](/tags/3d-printing/)")
+        sample_post("hidden", "draft: true\ntags: [secret-tag]\n", "[ignored](/ghost/)")
+        source("ext", "---\nexternal: true\ntitle: Read\nurl: https://example.org\ndate: 2026-05-01\n---")
+    ]
+    let p = plan(parse_config(SAMPLE_CONFIG)?, sources.clone(), assets(), false)?
+    assert summary_text(p.summary) == "(2 posts, 1 articles, 2 tags, 9 generated, 16 assets)"
+    assert p.files.len() == p.summary.generated + p.summary.assets
+    for file in p.files {
+        assert !file.path.contains("secret") && !file.path.contains("hidden")
+        if file.data is .Generated(text) {
+            assert !text.contains("secret-tag") && !text.contains("Post hidden")
+            if file.path == "index.html" {
+                assert text.contains(">Latest post</h2>")
+                assert text.contains("href=\"https://example.org\" class=\"entry-link external-link\"")
+                assert text.contains(r#"class="action" target="_blank" rel="noopener noreferrer">Visit site"#)
+                assert !text.contains("Post published")
+            }
+            if file.path == "blog/index.html" {
+                assert text.contains(r#"<article class="entry">"#)
+                assert text.contains("Post published")
+                assert text.split("keep.svg#candlelight").len() == 2
+            }
+        }
+    }
+    assert build_errors(move sources, assets(), true).contains("/ghost/")
+}
+
+test "all assets are required and file, case and prefix collisions fail" {
+    let missing = build_errors([], [])
+    for path in REQUIRED_ASSETS { assert missing.contains("missing required template asset '$path'") }
+    let paths = assets()
+    paths.push("rss.xml")
+    paths.push("INDEX.HTML")
+    paths.push("blog")
+    let errors = build_errors([], paths)
+    assert errors.contains("duplicate destination: rss.xml")
+    assert errors.split("rss.xml").len() == 2
+    assert errors.contains("case-insensitive output path collision detected")
+    assert errors.contains("file-vs-directory prefix collision detected")
+}
+
+test "duplicate drafts, broken blocks and failed metadata preserve independent link checks" {
+    let draft = sample_post("shared", "draft: true\n", "[quiet](/ignored/)")
+    draft.path = "content/blog/a_draft.md"
+    let published = sample_post("shared", "", "[broken](/ghost/)")
+    published.path = "content/blog/z_pub.md"
+    let both = sample_post("both", "", "\n```print-spec\nprinter: Prusa\n```\n\nSee [missing](/missing).")
+    let bad = sample_post("alpha", "description: true\nogImagePath: /none.png\ntags: [blood]\n",
+        "\n- [tag](/tags/blood/)\n- [bare](#oops)\n- [dot](./#oops)\n- [self](/blog/alpha/#oops)")
+    let referrer = sample_post("ref", "", "[both](/blog/both/) [alpha](/blog/alpha/#oops) [ambiguous](/blog/shared/#foo) [bad](/blog/bad/)")
+    let errors = build_errors([both, bad, published, draft, referrer, source("bad", "missing")], assets())
+    assert errors.contains("[slug]: duplicate slug 'shared' (conflicts with content/blog/a_draft.md)")
+    assert errors.contains("z_pub.md:6 [link]: unknown internal destination \"/ghost/\"")
+    assert errors.contains("both.md:7 [print-spec]")
+    assert errors.contains("both.md:11 [link]: unknown internal destination \"/missing\"")
+    assert errors.contains("[description]") && errors.contains("[ogImagePath]")
+    assert errors.split("unknown fragment '#oops'").len() == 5
+    assert errors.split("unknown internal destination").len() == 3
+    assert !errors.contains("ignored") && !errors.contains("ambiguous")
+}
+
+test "internal and same-origin destinations cover shell, home, article, tag, feed and file IDs" {
+    let valid = sample_post("r3_good", "tags: [blood]\n",
+        "See note[^1], [skip](#main), [toggle](#theme-toggle), [fn](#fn-1), [back](#ref-1-fn-1),\n[home](/#orrery-portal), [self](https://bitznbrewz.xyz/blog/r3_good/#main),\n[port](https://bitznbrewz.xyz:443/#orrery-portal),\n[proto](//bitznbrewz.xyz/tags/blood/#main), [ext](https://example.org/docs).\n\n[^1]: Footnote body.")
+    assert build_errors([valid.clone()], assets()) == "no errors"
+    let bad = sample_post("r3_bad", "tags: [blood]\n",
+        "\n- ![wrong](https:#foo)\n- [missing](https:/blog/missing/)\n- ![invalid](//)\n- [abs missing](https://bitznbrewz.xyz/blog/missing/)\n- [proto missing](//bitznbrewz.xyz/blog/missing/)\n- [abs bad](https://bitznbrewz.xyz#missing)\n- ![html](https://bitznbrewz.xyz/blog/r3_good/)\n- [tag](/tags/blood/#missing)\n- [blog](/blog/#missing)\n- [home](/#missing)\n- [rss](/rss.xml#foo)\n- [home-only](#orrery-portal)")
+    let errors = build_errors([valid, bad], assets())
+    assert errors.split("invalid URL").len() == 4
+    assert errors.split("unknown internal destination").len() == 3
+    assert errors.split("unknown fragment").len() == 7
+    assert errors.contains("r3_bad.md:14 [image]: unknown internal image asset")
+    assert errors.contains("r3_bad.md:19 [link]: unknown fragment '#orrery-portal' in destination \"#orrery-portal\"")
+}
+
+test "asset paths, whitespace, encoded navigation, unsafe schemes and image fragments" {
+    let files = assets()
+    files.push("a b.png")
+    files.push("é.png")
+    files.push("a%20b.png")
+    let good = sample_post("good", "ogImagePath: /a%20b.png\n",
+        "## Café\n\n## Foo\n\n[space](../../a%20b.png) [utf8](../../é.png) ![literal](/a%2520b.png)\n[café](#caf%C3%A9) [ascii](#%66oo) [dot](/blog/../tags/) [index](/blog/good/index.html#foo)\n![png](data:image/png;base64,iVBORw0KGgo=)")
+    assert build_errors([good.clone()], files) == "no errors"
+    let bad = sample_post("bad", "ogImagePath: /blog/index.html\n",
+        "\n## Foo\n\n- ![fragment](#foo)\n- ![email](mailto:test@example.org)\n- ![upper](data:image/PNG;base64,abc)\n- ![bad](data:image/png;base64)\n- [space](</favicon.svg >)\n- [dotdot](/blog/%2e%2e/tags/)\n- [dot](/%2E/)\n- [mixed](/blog/.%2e/tags/)\n- [bad](/favicon.svg#%ZZ)\n- ![invalid](/favicon.svg#%ZZ)\n- [empty](/favicon.svg#)\n- [a](javascript:/) [b](FiLe:///) [c](vbscript:/blog/) [d](data:text/html,abc) <javascript:example>\n- ![html](/blog/good/) ![css](/css/site.css) [missing](/blog/good/index.html#nonesuch)")
+    let errors = build_errors([good, bad], files)
+    assert errors.contains("[ogImagePath]: missing image asset '/blog/index.html'")
+    assert errors.contains("image destination cannot be a bare fragment")
+    assert errors.contains("destination contains leading or trailing whitespace")
+    assert errors.split("percent-encoded path segment").len() == 4
+    assert errors.split("malformed percent-encoding in fragment").len() == 3
+    assert errors.contains("empty fragment")
+    assert errors.split("unsafe or unsupported URI scheme").len() == 9
+    assert errors.contains("unknown internal image asset") && errors.contains("expected an image asset at '/css/site.css'")
+    assert errors.contains("unknown fragment '#nonesuch'")
+}
+
+test "permuting sources and assets preserves every generated byte and cannot leak drafts" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let c = parse_config(SAMPLE_CONFIG)?
+    let inputs: Vec<ichor.Source> = [
+        sample_post("alpha", "tags: [blood]\n", "## First")
+        sample_post("beta", "tags: [ai]\n", "Second")
+        sample_post("gamma", "tags: [blood]\n", "Third")
+        sample_post("secret_draft", "draft: true\ntags: [secret-tag]\n", "TOP SECRET")
+    ]
+    let files = assets()
+    let original = plan(c, inputs.clone(), files, false)?
+    for file in original.files {
+        assert !file.path.contains("secret")
+        if file.data is .Generated(body) {
+            assert !body.contains("secret_draft") && !body.contains("secret-tag") && !body.contains("TOP SECRET")
+        }
+    }
+    for i in 1..inputs.len() { inputs.swap(i, t.pick(i + 1)) }
+    files.reverse()
+    assert plan(c, move inputs, files, false)? == original
+}

@@ -1,0 +1,53 @@
+namespace bitz
+
+// Index partially valid articles too. A bad title should not hide a broken
+// link in another file or make an existing heading appear to be missing.
+priv fn validation_index(config: Config, all: Vec<Analyzed>, assets: Vec<str>, ambiguous: Set<str>, drafts: bool, mut issues: Vec<ichor.Diagnostic>) -> ichor.links.Index fails { ichor.Invalid } {
+    let index = ichor.links.Index.new(config.base)?
+    index.page("index.html", shell_ids(true))?
+    for path in ["blog/index.html", "tags/index.html", "404.html"] {
+        index.page(path, shell_ids())?
+    }
+    // Generated files have no anchors and cannot be used as image assets.
+    index.page("rss.xml")?
+    index.page(".nojekyll")?
+    let seen: Set<str> = Set.new()
+    for a in all {
+        if !visible(a, drafts) { continue }
+        for tag in a.tags {
+            if seen.insert(tag.clone()) { index.page(tag_path(tag), shell_ids())? }
+        }
+        if a.slug.is_empty() { continue }
+        let path = article_path(a.slug)
+        if ambiguous.contains(a.slug) {
+            index.defer_page(path)?
+        } else if checkable(a, drafts) && a.content is .Article(art) {
+            let ids = shell_ids()
+            for id in art.body.ids.items_view() { ids.push(id.clone()) }
+            index.page(path, ids)?
+        } else if !(a.content is .External) {
+            // Visibility or article type could not be determined.
+            index.defer_page(path)?
+        }
+    }
+    for path in REQUIRED_ASSETS {
+        if !assets.contains(path) {
+            ichor.problem(mut issues, "", "assets", "missing required template asset '$path'")
+        }
+    }
+    for path in assets {
+        let _ = field_result(try index.asset(path), "", "output", mut issues)
+    }
+    index
+}
+
+priv fn check_links(index: ichor.links.Index, all: Vec<Analyzed>, drafts: bool, mut issues: Vec<ichor.Diagnostic>) {
+    for a in all {
+        if !checkable(a, drafts) { continue }
+        let .Article(art) = a.content else { continue }
+        if !art.image.is_empty() {
+            let _ = field_result(try index.image(art.image), a.path, "ogImagePath", mut issues)
+        }
+        index.inspect(a.path, article_path(a.slug), art.body.links, mut issues)
+    }
+}

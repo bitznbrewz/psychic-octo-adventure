@@ -1,0 +1,161 @@
+namespace bitz
+
+test "headings, nested lists, inline formatting and real link locations" {
+    let issues: Vec<ichor.Diagnostic> = []
+    let doc = markdown("## A **B**\n\n- *hello*\n  - world\n\n[x](/a), ![y](/b)\n<file:bad> and [ref]\n\n[ref]: /c\n", "p", 5, mut issues)
+    assert issues.is_empty()
+    assert doc.html.starts_with("<h2 id=\"a-b\">A <strong>B</strong><a class=\"anchor\" aria-label=\"Link to A B\" href=\"#a-b\">#</a></h2>\n<ul>\n<li><em>hello</em>\n<ul>\n<li>world</li>\n</ul>\n</li>\n</ul>\n")
+    assert doc.links.len() == 4
+    assert doc.links[0].line == 10
+    assert doc.links[1].image
+    assert doc.links[2].line == 11
+    assert doc.links[3].target == "/c"
+}
+
+test "callouts share the heading allocator and report nested line numbers" {
+    let raw = "## Foo\n## Foo\n## Foo-2\n## !!!\n## Main\n\n```callout tip\n## Inside\nUse **PETG**. [bad](/dead)\n```\n\n[^one]: ## Foot\n\n[^unused]: ## Secret\n\nSee [^one], [foot](#foot).\n"
+    let issues: Vec<ichor.Diagnostic> = []
+    let doc = markdown(raw, "p", 10, mut issues)
+    assert issues.is_empty()
+    for id in ["foo", "foo-2", "foo-2-2", "section", "main-2", "inside", "foot"] {
+        assert doc.headings.contains(id)
+        assert doc.html.contains("id=\"$id\"")
+    }
+    assert doc.headings.len() == 7
+    assert doc.ids.len() == 9
+    assert !doc.html.contains("Secret")
+    assert doc.html.contains("<aside class=\"callout callout-tip\"><div class=\"callout-title\">Tip</div><div class=\"callout-body\">")
+    assert doc.links[0].line == 18
+    assert doc.links[0].target == "/dead"
+}
+
+test "footnotes are scoped, cyclic, FIFO and complete before backlinks" {
+    let raw = "## Fn-1\n\nMain text referencing[^1] and cyclic[^a].\n\n```callout note\nCallout text referencing[^1].\n\n[^1]: Callout footnote body.\n```\n\n[^1]: Main footnote body.\n\n[^a]: Refers to[^b].\n\n[^b]: Refers back to[^a].\n"
+    let issues: Vec<ichor.Diagnostic> = []
+    let doc = markdown(raw, "p", 1, mut issues)
+    assert issues.is_empty()
+    let parts = doc.html.split("id=\"")
+    let ids: Vec<str> = []
+    for i in 1..parts.len() {
+        ids.push(parts[i].split_once("\"")?.before.clone())
+    }
+    assert ids == ["fn-1", "ref-1-fn-1-2", "ref-1-fn-a", "ref-1-fn-1-3", "fn-1-2", "fn-a", "ref-1-fn-b", "fn-1-3", "fn-b", "ref-2-fn-a"]
+    assert doc.html.contains("<p>Main footnote body.</p>")
+    assert doc.html.contains("<p>Callout footnote body.</p>")
+    assert doc.html.contains("href=\"#ref-2-fn-a\" role=\"doc-backlink\" class=\"fn-label\">↩<sup>2</sup></a>")
+    assert doc.links.is_empty()
+}
+
+test "200 footnotes produce exactly 401 unique anchors and one heading" {
+    let refs = "## Top\n\n"
+    let defs = ""
+    for i in 0..200 {
+        refs.push("[^n$i] ")
+        defs.push("[^n$i]: Note $i.\n")
+    }
+    let issues: Vec<ichor.Diagnostic> = []
+    let doc = markdown("$refs\n\n$defs", "p", 1, mut issues)
+    assert issues.is_empty()
+    assert doc.headings.len() == 1
+    assert doc.ids.len() == 401
+    assert doc.html.split("id=\"").len() == 402
+    assert doc.html.contains("<p>Note 199.</p>")
+}
+
+test "custom block errors survive together with later links" {
+    let issues: Vec<ichor.Diagnostic> = []
+    let raw = "\n```print-spec\nprinter: Prusa\n```\n\n~~~callout invalid\n[bad](/oops)\n~~~\n\n```vlan-table\n[]\n```\n"
+    let doc = markdown(raw, "p", 6, mut issues)
+    assert issues.len() == 3
+    assert issues[0].line == 7 && issues[0].field == "print-spec"
+    assert issues[0].message.contains("material") && issues[0].message.contains("infill_percent")
+    assert issues[1].line == 11 && issues[1].field == "callout"
+    assert issues[2].line == 15 && issues[2].field == "vlan-table"
+    assert doc.links[0].line == 12
+    assert doc.html.contains("callout-note")
+}
+
+test "safe HTML, tables, code and escaped labels" {
+    let issues: Vec<ichor.Diagnostic> = []
+    let doc = markdown("<script>alert('x')</script>\n\nA <i>raw</i> and ~~gone~~\n\n| a | b |\n| :-- | --: |\n| *x* | [y](/a) |\n\n```\n[^n]: code\n```\n\n![**alt** & more](/a.png \"title\")", "p", 1, mut issues)
+    assert doc.html.contains("<!-- CommonMark HTML block omitted -->")
+    assert doc.html.contains("A <!-- CommonMark raw HTML omitted -->raw<!-- CommonMark raw HTML omitted --> and <del>gone</del>")
+    assert doc.html.contains("<th class=\"left\">a</th>\n<th class=\"right\">b</th>")
+    assert doc.html.contains("<td class=\"left\"><em>x</em></td>")
+    assert doc.html.contains("<code>[^n]: code</code>")
+    assert doc.html.contains("<img src=\"/a.png\" alt=\"alt &amp; more\" title=\"title\" >")
+    assert doc.links[0].line == 7
+}
+
+test "pipe tables can omit headers, repeat headers and have uneven rows" {
+    let issues: Vec<ichor.Diagnostic> = []
+    let doc = markdown("|a|b|\n|:-|-:|\n|1|\n|x|y|z|\n\n|one|two|\n\na | b\n--|--\n1 | 2\n", "p", 1, mut issues)
+    assert doc.html.contains("<th class=\"right\">b</th>\n<th></th>")
+    assert doc.html.contains("<td class=\"right\"></td>\n<td></td>")
+    assert doc.html.contains("<td>one</td>\n<td>two</td>")
+    assert doc.html.ends_with("<p>a | b\n--|--\n1 | 2</p>\n")
+}
+
+test "Task markers include cancellation and a single Unicode character" {
+    let issues: Vec<ichor.Diagnostic> = []
+    let doc = markdown("- [~] Cancel\n- [✓] Done\n- [ ] Plan\n- [x](/)\n", "p", 1, mut issues)
+    assert doc.html.contains("disabled><del>Cancel</del></div>")
+    assert doc.html.contains("disabled checked><div>Done</div></div>")
+    assert doc.html.contains("disabled><div>Plan</div></div>")
+    assert doc.links.len() == 1 && doc.links[0].target == "/"
+}
+
+test "inline, display and fenced math keep markup and commands literal" {
+    let issues: Vec<ichor.Diagnostic> = []
+    let doc = markdown(r#"Use $x_i * 2 < 3 & [a](/no)$, $$\sqrt{42}$$ and `$x$`. [ok](https://example.org/$foo$)"#,
+        "p", 1, mut issues)
+    assert doc.html.contains(r#"Use \(x_i * 2 &lt; 3 &amp; [a](/no)\), \[\sqrt{42}\] and <code>$x$</code>"#)
+    assert doc.links.len() == 1 && doc.links[0].target == r#"https://example.org/$foo$"#
+    let block = markdown("```math\nx < y\n```\n", "p", 1, mut issues)
+    assert block.html == "\\[\nx &lt; y\n\\]\n"
+}
+
+test "literal blocks, quoted definitions, normalized labels and explicit footnote links" {
+    let raw = "<script>\n[^hide]: ignored\n</script>\n\nSee [^hide]. ~~~literal~~~\n\n> Note[^q].\n>\n> [^q]: Quote.\n\nSee [^a] [^a][] [^a][^a] [^foo bar] [^Straße].\n\n[^a]: A.\n[^foo  bar]: Spaces.\n[^Straße]: Letters.\n"
+    let issues: Vec<ichor.Diagnostic> = []
+    let doc = markdown(raw, "p", 1, mut issues)
+    assert issues.is_empty() && doc.links.is_empty()
+    assert doc.html.contains("See [^hide]. ~~~literal~~~")
+    assert doc.html.contains("role=\"doc-noteref\">^a</a>")
+    assert doc.html.contains("<p>Quote.</p>")
+    for id in ["fn-q", "fn-foo-bar", "fn-strasse", "ref-3-fn-a"] {
+        assert doc.ids.contains(id)
+    }
+}
+
+test "a long chain of references preserves source locations and terminates in a cycle" {
+    let raw = "Start[^n0].\n\n"
+    for i in 0..199 { raw.push("[^n$i]: Next[^n${i + 1}].\n") }
+    raw.push("[^n199]: End [^n0] [target](/missing).\n")
+    let issues: Vec<ichor.Diagnostic> = []
+    let doc = markdown(raw, "p", 7, mut issues)
+    assert issues.is_empty() && doc.ids.len() == 401
+    assert doc.links.len() == 1 && doc.links[0].line == 208
+    assert doc.ids.contains("ref-2-fn-n0")
+}
+
+test "task contents parse as blocks and allocate valid heading targets" {
+    let raw = "- [x] ## Heading\n- [~] > Cancel\n- [ ]\n- [✓] Finish\n\n[go](#heading)"
+    let issues: Vec<ichor.Diagnostic> = []
+    let doc = markdown(raw, "p", 1, mut issues)
+    assert doc.html.contains("disabled checked><div>\n<h2 id=\"heading\"")
+    assert doc.html.contains("disabled><del>\n<blockquote>")
+    assert doc.html.contains("disabled><div></div></div>")
+    assert doc.ids.contains("heading")
+}
+
+test "folded multiline destinations, code and note definitions keep original line numbers" {
+    let issues: Vec<ichor.Diagnostic> = []
+    let raw = "One\n[link](\n/no\n)\n[link](/no) and `long\ncode` [another](/next)\n\nSee[^1].\n\n[^1]: [ref]\n\n[ref]:\n  /blog/\n  \"News\"\n"
+    let doc = markdown(raw, "p", 6, mut issues)
+    assert issues.is_empty()
+    assert doc.links.len() == 4
+    assert doc.links[0].line == 7 && doc.links[1].line == 10 && doc.links[2].line == 11
+    assert doc.links[3].line == 15 && doc.links[3].target == "/blog/"
+    assert doc.html.contains("<a href=\"/blog/\" title=\"News\">ref</a>")
+}

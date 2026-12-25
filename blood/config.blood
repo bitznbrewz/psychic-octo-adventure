@@ -1,0 +1,205 @@
+namespace bitz
+
+@derive(Eq)
+priv struct Config {
+    title: str
+    description: str
+    base: str
+    author: str
+    github: str
+    x: str
+}
+
+// site.sexp is a record, i.e. a list of (field atom) pairs. Keep the lexer
+// independent of field validation so quoted parentheses and comments are safe.
+priv enum Token {
+    Open
+    Close
+    Atom(str)
+    Discard
+}
+
+priv fn quoted_atom(s: str, mut pos: u64) -> str fails { ichor.Invalid } {
+    let buf = std.bytes.Bytes.new()
+    pos += 1
+    while pos < s.len() {
+        let c = s.byte(pos)
+        pos += 1
+        if c == '"' {
+            return buf.to_str() catch {
+                std.Malformed { .. } => fail ichor.Invalid { message: "invalid UTF-8 in config string" }
+            }
+        }
+        if c != '\\' {
+            buf.push_byte(c)
+            continue
+        }
+        if pos >= s.len() { break }
+        let b = s.byte(pos)
+        pos += 1
+        match b {
+            'n' => buf.push_byte('\n')
+            't' => buf.push_byte('\t')
+            'r' => buf.push_byte('\r')
+            'b' => buf.push_byte(8)
+            '"' | '\\' | '\'' | ' ' => buf.push_byte(b)
+            '\n' => {
+                while pos < s.len() && (s.byte(pos) == ' ' || s.byte(pos) == '\t') { pos += 1 }
+            }
+            'x' => {
+                if pos + 2 > s.len() { break }
+                let .Some(hi) = std.enc.hex_nibble(s.byte(pos)) else { break }
+                let .Some(lo) = std.enc.hex_nibble(s.byte(pos + 1)) else { break }
+                buf.push_byte(hi * 16 + lo)
+                pos += 2
+            }
+            _ if std.text.is_ascii_digit(b) => {
+                if pos + 2 > s.len() || !std.text.is_ascii_digit(s.byte(pos))
+                    || !std.text.is_ascii_digit(s.byte(pos + 1)) { break }
+                let n = std.num.parse_u64(s[pos - 1..pos + 2]) ?? 256
+                if n > 255 { break }
+                buf.push_byte(n.to_u8())
+                pos += 2
+            }
+            _ => {
+                buf.push_byte('\\')
+                buf.push_byte(b)
+            }
+        }
+    }
+    fail ichor.Invalid { message: "invalid or unterminated config string" }
+}
+
+// #; skips the next complete expression. Track skipped lists explicitly
+// so nested comments neither consume the next field nor recurse on input.
+priv fn uncomment(move tokens: Vec<Token>) -> Vec<Token> fails { ichor.Invalid } {
+    let out: Vec<Token> = []
+    let pending: u64 = 0
+    let skipped: Vec<u64> = []
+    for token in tokens {
+        if token is .Discard { pending += 1; continue }
+        if token is .Close && pending > 0 {
+            fail ichor.Invalid { message: "missing expression after #;" }
+        }
+        if pending == 0 && skipped.is_empty() {
+            out.push(token.clone())
+            continue
+        }
+        match token {
+            .Open => {
+                if pending > 0 { pending -= 1 }
+                skipped.push(pending)
+                pending = 0
+            }
+            .Close => { pending = skipped.pop() ?? 0 }
+            .Atom(_) => { if pending > 0 { pending -= 1 } }
+            .Discard => {}
+        }
+    }
+    if pending > 0 || !skipped.is_empty() {
+        fail ichor.Invalid { message: "incomplete expression after #;" }
+    }
+    out
+}
+
+priv fn config_tokens(s: str) -> Vec<Token> fails { ichor.Invalid } {
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    let depth: u64 = 0
+    let has_discards = false
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '#' && i + 1 < s.len() && s.byte(i + 1) == '|' {
+            depth += 1
+            i += 2
+        } else if depth > 0 && b == '"' {
+            quoted_atom(s, mut i)?
+        } else if depth > 0 {
+            if b == '|' && i + 1 < s.len() && s.byte(i + 1) == '#' {
+                depth -= 1
+                i += 1
+            }
+            i += 1
+        } else if b == '#' && i + 1 < s.len() && s.byte(i + 1) == ';' {
+            has_discards = true
+            out.push(.Discard)
+            i += 2
+        } else if b == ';' {
+            i = s.find_from("\n", i) ?? s.len()
+        } else if std.text.is_ascii_space(b) {
+            i += 1
+        } else if b == '(' || b == ')' {
+            out.push(if b == '(' { Token.Open } else { Token.Close })
+            i += 1
+        } else if b == '"' {
+            out.push(.Atom(quoted_atom(s, mut i)?))
+        } else {
+            let start = i
+            while i < s.len() {
+                let c = s.byte(i)
+                if std.text.is_ascii_space(c) || c == ';' || c == '(' || c == ')' || c == '"' { break }
+                i += 1
+            }
+            out.push(.Atom(s[start..i].clone()))
+        }
+    }
+    if depth > 0 { fail ichor.Invalid { message: "unterminated config comment" } }
+    if has_discards { uncomment(move out)? } else { out }
+}
+
+priv fn config_fields(s: str) -> Map<str, str> fails { ichor.Invalid } {
+    let tokens = config_tokens(s)?
+    let n = tokens.len()
+    if n < 2 || (n - 2) % 4 != 0 || !(tokens[0] is .Open) || !(tokens[n - 1] is .Close) {
+        fail ichor.Invalid { message: "expected a record of (field value) pairs" }
+    }
+    let fields: Map<str, str> = Map.new()
+    let i: u64 = 1
+    while i < n - 1 {
+        if !(tokens[i] is .Open) || !(tokens[i + 3] is .Close) {
+            fail ichor.Invalid { message: "expected (field value)" }
+        }
+        let .Atom(key) = tokens[i + 1] else { fail ichor.Invalid { message: "expected config field" } }
+        let .Atom(raw) = tokens[i + 2] else { fail ichor.Invalid { message: "expected string value for $key" } }
+        if fields.contains(key) { fail ichor.Invalid { message: "duplicate config field $key" } }
+        let value = ichor.strip(raw)
+        if value.is_empty() { fail ichor.Invalid { message: "config field must not be empty: $key" } }
+        match key {
+            "title" | "description" | "author" => ichor.validate_text(value)?
+            "github_url" | "x_url" => {
+                ichor.links.parse_url(value) catch {
+                    ichor.Invalid { message } => fail ichor.Invalid { message: "invalid $key: $message" }
+                }
+            }
+            "base_url" => {}
+            _ => fail ichor.Invalid { message: "unknown config field $key" }
+        }
+        fields.insert(key.clone(), move value)
+        i += 4
+    }
+    fields
+}
+
+priv fn parse_config(s: str) -> Config fails { ichor.Invalid } {
+    let fields = config_fields(s.replace("\r\n", "\n")) catch {
+        ichor.Invalid { message } => fail ichor.Invalid { message: "failed to parse site.sexp: $message" }
+    }
+    for field in ["title", "description", "base_url", "author"] {
+        if !fields.contains(field) { fail ichor.Invalid { message: "missing required config field $field" } }
+    }
+    let raw = fields.get("base_url") ?? ""
+    let url = ichor.links.parse_url(raw) catch {
+        ichor.Invalid { message } => fail ichor.Invalid { message: "invalid base_url: $message" }
+    }
+    if !url.suffix.is_empty() && url.suffix != "/" {
+        fail ichor.Invalid { message: "site base_url must be a plain origin without path, query, or fragment" }
+    }
+    Config {
+        title: fields.get("title") ?? ""
+        description: fields.get("description") ?? ""
+        author: fields.get("author") ?? ""
+        base: std.text.strip_suffix(raw, "/") ?? raw
+        github: fields.get("github_url") ?? ""
+        x: fields.get("x_url") ?? ""
+    }
+}

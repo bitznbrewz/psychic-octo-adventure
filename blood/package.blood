@@ -1,0 +1,16 @@
+Package {
+    name: "bitz"
+    version: "0.1.0"
+    entry: "bitz.main"
+    toolchain: "0.0.19"
+    caps: [.Fs, .Stdio, .Clock, .Env, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "ichor", source: .Git { url: "https://github.com/bitznbrewz/ichor.git", tag: "v0.2.0" } }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

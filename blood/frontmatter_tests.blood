@@ -1,0 +1,72 @@
+namespace bitz
+
+test "only a column-zero delimiter ends the YAML document" {
+    let data = ichor.frontmatter.parse("--- \t\r\nexternal: false\r\ndescription: |\n  One\n  ---\n  Two\ndraft: true\n---\nPrivate\n")?
+    assert data.line == 9
+    assert data.body == "Private\n"
+    assert data.text("description")? == "One\n---\nTwo"
+    assert data.flag("draft")?
+    assert !external_flag(data)?
+    assert !data.flag("featured")?
+    assert (try external_flag(ichor.frontmatter.parse("---\ndraft: true\n---")?)).is_err()
+}
+
+test "reject malformed, ambiguous or multi-document YAML" {
+    for raw in [
+        " ---\n---", "---\n  ---\n", "---\n- item\n---",
+        "---\ndraft: false\ndraft: true\n---", "---\n<<: {draft: true}\n---",
+        "---\nother: [{<<: {draft: yes}}]\n---", "---\na: &foo yes\ndraft: *foo\n---",
+        "---\ntitle: First\n...\ndraft: true\n---", "---\ntitle: [\n---"
+    ] {
+        assert (try ichor.frontmatter.parse(raw)).is_err()
+    }
+    for value in ["", "null", "~", "\"yes\"", "2", "[]"] {
+        let fm = ichor.frontmatter.parse("---\ndraft: $value\n---")?
+        assert (try fm.flag("draft")).is_err()
+    }
+    let empty = ichor.frontmatter.parse("---\n---")?
+    assert (try empty.text("title", true)).is_err()
+    let bad = ichor.frontmatter.parse("---\ntitle: \"Bad \\uFFFE Title\"\n---")?
+    assert (try bad.text("title", true)).is_err()
+}
+
+test "scaffold quotes keyword tags and rejects control characters" {
+    let date = iso_date("2026-12-20")?
+    let title = "Core One & \"UniFi\" VLANs"
+    let raw = draft_text(title, date, ["ubiquiti", "3d-printing", "ubiquiti"])?
+    assert raw == "---\nexternal: false\ndraft: true\ntitle: \"Core One & \\\"UniFi\\\" VLANs\"\ndescription: \"\"\ndate: 2026-12-20\ntags: [\"3d-printing\", \"ubiquiti\"]\n---\n\nWrite your post here.\n"
+    let tricky: Vec<str> = ["123", "true", "null", "on", "yes", "1e9"]
+    let fm = ichor.frontmatter.parse(draft_text(title, date, tricky)?)?
+    assert fm.text("title", true)? == title
+    assert tags_field(fm)? == sorted_tags(tricky)?
+    for bad in ["", "a\x7fb", "a\u{81}b"] {
+        assert (try draft_text(bad, date, [])).is_err()
+    }
+}
+
+@tag("tape")
+test "draft tags round trip including YAML keywords" (seed: u64, mut t: std.Tape) {
+    let tags: Vec<str> = ["true", "0", "n"]
+    for _ in 0..3 { tags.push(draw_ascii(mut t, "abc123", 5)) }
+    let fm = ichor.frontmatter.parse(draft_text("A", iso_date("2026-01-01")?, tags)?)?
+    assert fm.flag("draft")?
+    assert tags_field(fm)? == sorted_tags(tags)?
+}
+
+test "explicit YAML tags override implicit scalar types and duplicate nested keys fail" {
+    let fm = ichor.frontmatter.parse("---\ndraft: !!bool \"true\"\nother: !!str true\ntitle: \"\\u000bTest\"\n---")?
+    assert fm.flag("draft")?
+    assert fm.text("title")? == "Test"
+    assert fm.text("other")? == "true"
+    for value in ["0x10", "1_000", "-0x2.1p4"] {
+        let doc = ichor.frontmatter.parse("---\ntitle: $value\n---")?
+        assert (try doc.text("title")).is_err()
+    }
+    let numbers = ichor.frontmatter.parse("---\nhex: 0x1.8p1\nemoji: 🙂\n---")?
+    let .Number(hex) = numbers.field("hex") else { assert false; return }
+    assert hex == 3.0
+    assert numbers.text("emoji")? == "🙂"
+    for field in ["other: {a: 1, a: 2}", "tags: !!set {b: null}"] {
+        assert (try ichor.frontmatter.parse("---\n$field\n---")).is_err()
+    }
+}
